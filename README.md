@@ -9,7 +9,7 @@
 - CLI：按指定网段执行并发扫描，输出每个 IP 的分档与 RTT，并打印汇总统计。
 - 核心逻辑与平台后端分离：`rscping-core` 不依赖 Win32；`rscping-probe-win` 是唯一直接依赖 `winping-rs` 的 crate。
 
-> 提交前把 `https://github.com/meimingziyongle/rust-cping.git` 替换为实际 GitHub 仓库路径，例如 `meimingziyongle/rscping`。可用 `git remote get-url origin` 查看。
+
 
 ## 项目结构
 
