@@ -1,0 +1,466 @@
+//! 连续 Ping 窗口状态与后台探测调度。
+
+mod draw;
+
+use crate::runtime;
+use eframe::egui;
+use rscping_core::{ProbeBackend, ProbeOutcome, Tier, TierRules};
+use std::collections::VecDeque;
+use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::mpsc::{self, error::TryRecvError, Receiver};
+
+/// 连续 Ping 视口 ID。
+pub(crate) fn viewport_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("rscping-ping")
+}
+
+const PING_WIN_W: f32 = 720.0;
+const PING_WIN_H: f32 = 480.0;
+const PING_EVENT_CAP: usize = 256;
+const MAX_RECORDS: usize = 2000;
+const LOG_ROWS: usize = 160;
+const BUCKETS: usize = 6;
+
+/// 四档探测间隔与显示名。
+const SPEEDS: [(u64, &str); 4] = [
+    (200, "急速 200ms"),
+    (500, "快 500ms"),
+    (1000, "中 1s"),
+    (1500, "慢 1.5s"),
+];
+
+/// 探测超时随间隔联动，避免 200ms 档位等待 300ms 超时。
+fn timeout_for(interval_ms: u64) -> u64 {
+    interval_ms.saturating_sub(20).min(300).max(1)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PingKind {
+    Fast,
+    Medium,
+    Slow,
+    Timeout,
+}
+
+#[derive(Debug, Clone)]
+struct PingRecord {
+    seq: u64,
+    stamp: String,
+    kind: PingKind,
+    rtt_ms: Option<u64>,
+    ttl: Option<u8>,
+}
+
+struct PingEvent {
+    seq: u64,
+    stamp: String,
+    outcome: ProbeOutcome,
+}
+
+/// 连续 Ping 窗口状态。
+pub(crate) struct PingWindow {
+    open: bool,
+    addr: Ipv4Addr,
+    rules: TierRules,
+    backend: Arc<rscping_probe_win::WinPingBackend>,
+
+    speed_ms: u64,
+    running: bool,
+    stopped: bool,
+    epoch: u64,
+    cancel: Option<Arc<AtomicBool>>,
+    rx: Option<Receiver<(u64, PingEvent)>>,
+
+    seq: u64,
+    sent_total: u64,
+    recv_total: u64,
+    timeout_total: u64,
+
+    records: VecDeque<PingRecord>,
+    bucket_counts: [u64; BUCKETS],
+    recv_window: u64,
+    sum_window: u64,
+    min_window: u64,
+    max_window: u64,
+    notice: Option<String>,
+}
+
+impl PingWindow {
+    pub(crate) fn new(backend: Arc<rscping_probe_win::WinPingBackend>) -> Self {
+        Self {
+            open: false,
+            addr: Ipv4Addr::new(192, 168, 0, 1),
+            rules: TierRules::WIRED,
+            backend,
+            speed_ms: 1000,
+            running: false,
+            stopped: true,
+            epoch: 0,
+            cancel: None,
+            rx: None,
+            seq: 0,
+            sent_total: 0,
+            recv_total: 0,
+            timeout_total: 0,
+            records: VecDeque::with_capacity(MAX_RECORDS),
+            bucket_counts: [0; BUCKETS],
+            recv_window: 0,
+            sum_window: 0,
+            min_window: u64::MAX,
+            max_window: 0,
+            notice: None,
+        }
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.running
+    }
+
+    /// 打开或复用窗口。IP 变化时重置全部状态并启动新轮次。
+    pub(crate) fn open(
+        &mut self,
+        addr: Ipv4Addr,
+        rules: TierRules,
+        backend: Arc<rscping_probe_win::WinPingBackend>,
+    ) {
+        self.addr = addr;
+        self.rules = rules;
+        self.backend = backend;
+        self.open = true;
+        self.reset();
+    }
+
+    /// 关闭视口时作废在途探测。
+    pub(crate) fn close(&mut self) {
+        self.cancel_run();
+        self.epoch = self.epoch.wrapping_add(1);
+        self.rx = None;
+        self.open = false;
+        self.running = false;
+        self.stopped = true;
+    }
+
+    pub(crate) fn set_speed(&mut self, ms: u64) {
+        if !SPEEDS.iter().any(|(v, _)| *v == ms) {
+            return;
+        }
+        self.speed_ms = ms;
+        self.notice = Some(format!("间隔 {}ms · 超时 {}ms", ms, timeout_for(ms)));
+        if self.running && !self.stopped {
+            self.spawn_run();
+        }
+    }
+
+    pub(crate) fn stop(&mut self) {
+        self.cancel_run();
+        self.epoch = self.epoch.wrapping_add(1);
+        self.rx = None;
+        self.running = false;
+        self.stopped = true;
+    }
+
+    pub(crate) fn resume(&mut self) {
+        self.spawn_run();
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.cancel_run();
+        self.records.clear();
+        self.bucket_counts = [0; BUCKETS];
+        self.seq = 0;
+        self.sent_total = 0;
+        self.recv_total = 0;
+        self.timeout_total = 0;
+        self.recv_window = 0;
+        self.sum_window = 0;
+        self.min_window = u64::MAX;
+        self.max_window = 0;
+        self.notice = None;
+        self.spawn_run();
+    }
+
+    pub(crate) fn export_csv(&mut self) {
+        let mut out = String::from("seq,timestamp,status,rtt_ms,ttl\n");
+        for r in &self.records {
+            let status = if r.rtt_ms.is_some() { "alive" } else { "timeout" };
+            let rtt = r.rtt_ms.map(|v| v.to_string()).unwrap_or_default();
+            let ttl = r.ttl.map(|v| v.to_string()).unwrap_or_default();
+            out.push_str(&format!("{},{},{},{},{}\n", r.seq, r.stamp, status, rtt, ttl));
+        }
+        let path = format!("rscping-{}-{}.csv", self.addr, now_millis());
+        self.notice = match std::fs::write(&path, out) {
+            Ok(()) => Some(format!("已导出 {}", path)),
+            Err(e) => Some(format!("导出 CSV 失败：{}", e)),
+        };
+    }
+
+    pub(crate) fn export_json(&mut self) {
+        let mut out = String::from("[\n");
+        let len = self.records.len();
+        for (i, r) in self.records.iter().enumerate() {
+            let status = if r.rtt_ms.is_some() { "alive" } else { "timeout" };
+            let rtt = r.rtt_ms.map(|v| v.to_string()).unwrap_or_else(|| "null".into());
+            let ttl = r.ttl.map(|v| v.to_string()).unwrap_or_else(|| "null".into());
+            out.push_str(&format!(
+                "  {{\"seq\":{},\"timestamp\":\"{}\",\"status\":\"{}\",\"rtt_ms\":{},\"ttl\":{}}}{}",
+                r.seq,
+                r.stamp,
+                status,
+                rtt,
+                ttl,
+                if i + 1 == len { "\n" } else { ",\n" },
+            ));
+        }
+        out.push_str("]\n");
+        let path = format!("rscping-{}-{}.json", self.addr, now_millis());
+        self.notice = match std::fs::write(&path, out) {
+            Ok(()) => Some(format!("已导出 {}", path)),
+            Err(e) => Some(format!("导出 JSON 失败：{}", e)),
+        };
+    }
+
+    pub(crate) fn poll_events(&mut self) {
+        let Some(mut rx) = self.rx.take() else {
+            return;
+        };
+        let current = self.epoch;
+        let mut disconnected = false;
+
+        loop {
+            match rx.try_recv() {
+                Ok((ep, ev)) => {
+                    if ep == current {
+                        self.apply_event(ev);
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+
+        if disconnected {
+            self.running = false;
+            self.stopped = true;
+        } else {
+            self.rx = Some(rx);
+        }
+    }
+
+    pub(crate) fn min_text(&self) -> String {
+        if self.recv_window == 0 {
+            "—".into()
+        } else {
+            self.min_window.to_string()
+        }
+    }
+
+    pub(crate) fn avg_text(&self) -> String {
+        if self.recv_window == 0 {
+            "—".into()
+        } else {
+            format!("{:.1}", self.sum_window as f64 / self.recv_window as f64)
+        }
+    }
+
+    pub(crate) fn max_text(&self) -> String {
+        if self.recv_window == 0 {
+            "—".into()
+        } else {
+            self.max_window.to_string()
+        }
+    }
+
+    pub(crate) fn loss_text(&self) -> String {
+        if self.sent_total == 0 {
+            "0.0%".into()
+        } else {
+            let loss = self.sent_total.saturating_sub(self.recv_total) as f64
+                / self.sent_total as f64
+                * 100.0;
+            format!("{:.1}%", loss)
+        }
+    }
+
+    fn cancel_run(&mut self) {
+        if let Some(c) = &self.cancel {
+            c.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn spawn_run(&mut self) {
+        self.cancel_run();
+        self.epoch = self.epoch.wrapping_add(1);
+        let epoch = self.epoch;
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Some(Arc::clone(&cancel));
+        let (tx, rx) = mpsc::channel::<(u64, PingEvent)>(PING_EVENT_CAP);
+        self.rx = Some(rx);
+
+        let backend = Arc::clone(&self.backend);
+        let addr = self.addr;
+        let interval_ms = self.speed_ms;
+        let timeout_ms = timeout_for(interval_ms);
+        let mut seq = self.seq.wrapping_add(1);
+
+        self.running = true;
+        self.stopped = false;
+
+        runtime().spawn(async move {
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+
+                let started = Instant::now();
+                let b = Arc::clone(&backend);
+                let outcome = tokio::task::spawn_blocking(move || {
+                    b.probe(addr, Duration::from_millis(timeout_ms))
+                })
+                .await
+                .unwrap_or_else(|e| ProbeOutcome::Error(format!("join: {e}")));
+
+                let event = PingEvent {
+                    seq,
+                    stamp: now_stamp(),
+                    outcome,
+                };
+                if tx.send((epoch, event)).await.is_err() {
+                    break;
+                }
+                seq = seq.wrapping_add(1);
+
+                let elapsed = started.elapsed();
+                let rest = Duration::from_millis(interval_ms).saturating_sub(elapsed);
+                if !rest.is_zero() {
+                    tokio::time::sleep(rest).await;
+                }
+            }
+        });
+    }
+
+    fn apply_event(&mut self, ev: PingEvent) {
+        let kind = classify(&ev.outcome, &self.rules);
+        let rtt_ms = match &ev.outcome {
+            ProbeOutcome::Alive { rtt } => {
+                Some(u64::try_from(rtt.as_millis()).unwrap_or(u64::MAX))
+            }
+            _ => None,
+        };
+
+        let rec = PingRecord {
+            seq: ev.seq,
+            stamp: ev.stamp,
+            kind,
+            rtt_ms,
+            ttl: None,
+        };
+
+        self.seq = ev.seq;
+        self.sent_total = self.sent_total.wrapping_add(1);
+        if rtt_ms.is_some() {
+            self.recv_total = self.recv_total.wrapping_add(1);
+        } else {
+            self.timeout_total = self.timeout_total.wrapping_add(1);
+        }
+
+        if self.records.len() == MAX_RECORDS {
+            if let Some(old) = self.records.pop_front() {
+                self.subtract_window(&old);
+            }
+        }
+        self.add_window(&rec);
+        self.records.push_back(rec);
+    }
+
+    fn add_window(&mut self, rec: &PingRecord) {
+        self.bucket_counts[bucket_index(rec.rtt_ms)] += 1;
+        if let Some(ms) = rec.rtt_ms {
+            self.recv_window += 1;
+            self.sum_window += ms;
+            self.min_window = self.min_window.min(ms);
+            self.max_window = self.max_window.max(ms);
+        }
+    }
+
+    fn subtract_window(&mut self, rec: &PingRecord) {
+        let idx = bucket_index(rec.rtt_ms);
+        self.bucket_counts[idx] = self.bucket_counts[idx].saturating_sub(1);
+
+        if let Some(ms) = rec.rtt_ms {
+            self.recv_window = self.recv_window.saturating_sub(1);
+            self.sum_window = self.sum_window.saturating_sub(ms);
+            if self.recv_window == 0 {
+                self.min_window = u64::MAX;
+                self.max_window = 0;
+            } else if ms <= self.min_window || ms >= self.max_window {
+                self.recompute_window();
+            }
+        }
+    }
+
+    fn recompute_window(&mut self) {
+        self.bucket_counts = [0; BUCKETS];
+        self.recv_window = 0;
+        self.sum_window = 0;
+        self.min_window = u64::MAX;
+        self.max_window = 0;
+
+        for rec in &self.records {
+            self.bucket_counts[bucket_index(rec.rtt_ms)] += 1;
+            if let Some(ms) = rec.rtt_ms {
+                self.recv_window += 1;
+                self.sum_window += ms;
+                self.min_window = self.min_window.min(ms);
+                self.max_window = self.max_window.max(ms);
+            }
+        }
+    }
+}
+
+fn classify(outcome: &ProbeOutcome, rules: &TierRules) -> PingKind {
+    match outcome.tier_with(rules) {
+        Tier::Fast => PingKind::Fast,
+        Tier::Medium => PingKind::Medium,
+        Tier::Slow => PingKind::Slow,
+        Tier::NoReply | Tier::Suspect => PingKind::Timeout,
+    }
+}
+
+fn bucket_index(rtt_ms: Option<u64>) -> usize {
+    match rtt_ms {
+        None => 5,
+        Some(v) if v < 20 => 0,
+        Some(v) if v < 50 => 1,
+        Some(v) if v < 100 => 2,
+        Some(v) if v < 150 => 3,
+        Some(_) => 4,
+    }
+}
+
+fn now_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
+
+/// UTC 时间戳，格式 HH:MM:SS.mmm。不引入时间格式化依赖。
+fn now_stamp() -> String {
+    let ms = now_millis() % (24 * 60 * 60 * 1000);
+    let h = ms / 3_600_000;
+    let m = (ms % 3_600_000) / 60_000;
+    let s = (ms % 60_000) / 1000;
+    let milli = ms % 1000;
+    format!("{:02}:{:02}:{:02}.{:03}", h, m, s, milli)
+}

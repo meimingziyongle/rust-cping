@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/rscping-core",
+    "crates/rscping-probe-win",
+    "apps/rscping-cli",
+    "apps/rscping-gui",
+]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+thiserror = "2"
+anyhow = "1"
+futures = "0.3"
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow"] }
+egui = { version = "0.37", features = ["default_fonts"] }
+
+# 本地 crate
+rscping-core = { path = "crates/rscping-core" }
+rscping-probe-win = { path = "crates/rscping-probe-win" }

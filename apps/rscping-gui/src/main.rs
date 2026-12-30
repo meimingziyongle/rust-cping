@@ -1,0 +1,54 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+//! GUI 入口。窗口固定为 592×398，网格 22×12，无滚动区域。
+
+mod app;
+mod config;
+mod ping;
+
+use eframe::egui;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+// ---------- 布局常量 ----------
+const COLS: usize = 22;
+const ROWS: usize = 12;
+const HOSTS: usize = 256;
+const CELL: f32 = 24.0;
+const GAP: f32 = 2.0;
+const WIN_W: f32 = 592.0;
+const WIN_H: f32 = 398.0;
+
+// ---------- 交互常量 ----------
+const SPARK_CAP: usize = 96;
+const SPARK_LIFE: Duration = Duration::from_millis(700);
+/// 扫描事件通道容量。一轮最多 254×2+1=509 条事件；
+/// 通道填满时发送方等待，许可不释放以阻止新任务进入。
+const EVENT_CAP: usize = 512;
+
+static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+
+fn runtime() -> &'static tokio::runtime::Runtime {
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .expect("tokio runtime")
+    })
+}
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([WIN_W, WIN_H])
+            .with_min_inner_size([WIN_W, WIN_H]),
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Rscping · C网群PING",
+        options,
+        Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
+    )
+}

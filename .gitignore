@@ -1,0 +1,26 @@
+# Rust 构建产物
+/target/
+**/*.rs.bk
+
+# 本地导出的连续 Ping / 扫描结果
+rscping-*.csv
+rscping-*.json
+
+# 早期界面预览稿（本地存档，不入库）
+/rscping-*.html
+/rscping-*.html.txt
+
+# 编辑器与 IDE
+.vscode/
+.idea/
+*.iml
+*.swp
+*.swo
+
+# 系统与日志
+.DS_Store
+Thumbs.db
+*.log
+
+# 本地覆盖配置
+.cargo/config.local.toml
