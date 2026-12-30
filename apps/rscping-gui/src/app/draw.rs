@@ -212,6 +212,7 @@ impl App {
     // ---------- 底部状态栏 ----------
     pub(super) fn draw_footer(&mut self, ui: &mut egui::Ui) {
         let warn = self.config_warning.clone();
+        let notice = self.status_notice.clone();
         let mode = self.mode;
         let hl = self.hl;
         let rules = self.rules();
@@ -230,6 +231,10 @@ impl App {
                 ui.colored_label(Color32::from_rgb(248, 113, 113), w);
             } else {
                 ui.monospace(format!("用时 {:.2}s", dur.as_secs_f64()));
+            }
+            if let Some(n) = &notice {
+                ui.separator();
+                ui.colored_label(Color32::from_rgb(159, 179, 200), n);
             }
             if hl != Highlight::None {
                 ui.separator();
@@ -257,6 +262,12 @@ impl App {
                 }
                 if theme::draw_mode_icon(ui, true, wired_on).clicked() {
                     self.mode = ProbeMode::Wired;
+                }
+                if ui.button("JSON").clicked() {
+                    self.export_scan_json();
+                }
+                if ui.button("CSV").clicked() {
+                    self.export_scan_csv();
                 }
             });
         });

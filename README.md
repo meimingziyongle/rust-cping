@@ -1,18 +1,24 @@
 # rscping
 
+[![CI](https://github.com/https://github.com/meimingziyongle/rust-cping.git/actions/workflows/ci.yml/badge.svg)](https://github.com/https://github.com/meimingziyongle/rust-cping.git/actions/workflows/ci.yml)
+[![Release](https://github.com/https://github.com/meimingziyongle/rust-cping.git/actions/workflows/release.yml/badge.svg)](https://github.com/https://github.com/meimingziyongle/rust-cping.git/actions/workflows/release.yml)
+
 `rscping` 是一个面向 Windows 的 C 段群 Ping 工具，提供图形界面和命令行入口。
 
 - GUI：22×12 网格展示 /24 网段，支持状态分档、模式切换、双击高亮、右键运维动作、连续 Ping 窗口。
 - CLI：按指定网段执行并发扫描，输出每个 IP 的分档与 RTT，并打印汇总统计。
 - 核心逻辑与平台后端分离：`rscping-core` 不依赖 Win32；`rscping-probe-win` 是唯一直接依赖 `winping-rs` 的 crate。
 
+> 提交前把 `https://github.com/meimingziyongle/rust-cping.git` 替换为实际 GitHub 仓库路径，例如 `meimingziyongle/rscping`。可用 `git remote get-url origin` 查看。
+
 ## 项目结构
 
 ```text
-apps/rscping-cli        命令行入口
-apps/rscping-gui        eframe/egui 图形界面
-crates/rscping-core     公开类型、目标解析、同步探测契约、分档规则
-crates/rscping-probe-win Windows ICMP 探测后端
+.github/workflows           CI 与 Release workflow
+apps/rscping-cli            命令行入口
+apps/rscping-gui            eframe/egui 图形界面
+crates/rscping-core         公开类型、目标解析、同步探测契约、分档规则
+crates/rscping-probe-win    Windows ICMP 探测后端
 ```
 
 ## 构建要求
@@ -32,6 +38,14 @@ cargo build --release
 
 ```bash
 cargo test -p rscping-core
+```
+
+CI 在 Windows runner 上执行：
+
+```text
+cargo check --workspace
+cargo test -p rscping-core
+cargo build --release --workspace
 ```
 
 ## 运行 GUI
@@ -76,6 +90,17 @@ wifi.medium = 60
 - 右键主机：复制 IP、复制 SSH / RDP / Telnet / `ping -t` 命令、打开 HTTP / HTTPS、打开连续 Ping 窗口。
 - `i` 按钮：关于页面。
 
+### 导出
+
+主页底部状态栏提供 `CSV` / `JSON` 按钮，导出当前 1..=254 扫描结果到当前工作目录：
+
+```text
+rscping-scan.csv
+rscping-scan.json
+```
+
+这两类文件由 `.gitignore` 排除，不进入版本库。
+
 ### 连续 Ping
 
 连续 Ping 窗口尺寸为 720×480，四档间隔：
@@ -112,6 +137,23 @@ prefix      : 形如 192.168.0 的前三段
 ```
 
 输出顺序按 IP 最后一段排序。汇总行包含 `alive`、`fast`、`medium`、`slow`、`noreply`、`errors` 与耗时。
+
+## 发布
+
+推送 `v*` 标签会触发 `.github/workflows/release.yml`，在 Windows runner 上构建 release 二进制，打包为：
+
+```text
+rscping-windows-x86_64.zip
+```
+
+并创建 GitHub Release。
+
+示例：
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
 
 ## 许可
 

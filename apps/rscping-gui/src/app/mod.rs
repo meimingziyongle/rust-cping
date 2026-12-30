@@ -6,7 +6,7 @@ use crate::ping::{self, PingWindow};
 use crate::{runtime, EVENT_CAP};
 use eframe::egui;
 use egui::Pos2;
-use rscping_core::{ProbeBackend, ProbeOutcome, TargetSpec, TierRules};
+use rscping_core::{ProbeBackend, ProbeOutcome, TargetSpec, Tier, TierRules};
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -118,6 +118,15 @@ enum ScanEvent {
     Finished,
 }
 
+struct ScanExportRow {
+    ip: String,
+    index: u8,
+    state: &'static str,
+    tier: &'static str,
+    rtt_ms: Option<u128>,
+    detail: String,
+}
+
 /// 应用状态。事件按轮次投递，过期轮次的事件由接收侧丢弃。
 pub(crate) struct App {
     prefix: String,
@@ -141,6 +150,7 @@ pub(crate) struct App {
     hl: Highlight,
     thresholds: Thresholds,
     config_warning: Option<String>,
+    status_notice: Option<String>,
     show_about: bool,
     sparks: Vec<Spark>,
 }
@@ -178,6 +188,7 @@ impl App {
             hl: Highlight::None,
             thresholds,
             config_warning,
+            status_notice: None,
             show_about: false,
             sparks: Vec::new(),
         }
@@ -194,6 +205,115 @@ impl App {
         let rules = self.rules();
         let backend = Arc::clone(&self.backend);
         self.lock_ping().open(addr, rules, backend);
+    }
+
+    /// 生成当前主页扫描结果的导出行。
+    fn scan_rows(&self) -> Vec<ScanExportRow> {
+        let rules = self.rules();
+        let base = self.base_string();
+
+        (1u8..=254)
+            .map(|idx| {
+                let cell = &self.cells[idx as usize];
+                let state = match cell.status {
+                    Status::Disabled => "disabled",
+                    Status::Idle => "idle",
+                    Status::Scanning => "scanning",
+                    Status::Done => "done",
+                };
+
+                let (tier, rtt_ms, detail) = match cell.outcome.as_ref() {
+                    Some(ProbeOutcome::Alive { rtt }) => {
+                        let tier = match cell.outcome.as_ref().unwrap().tier_with(&rules) {
+                            Tier::Fast => "fast",
+                            Tier::Medium => "medium",
+                            Tier::Slow => "slow",
+                            Tier::NoReply => "noreply",
+                            Tier::Suspect => "suspect",
+                        };
+                        (tier, Some(rtt.as_millis()), "alive".to_string())
+                    }
+                    Some(ProbeOutcome::Timeout) => {
+                        ("noreply", None, "timeout".to_string())
+                    }
+                    Some(ProbeOutcome::Unreachable) => {
+                        ("noreply", None, "unreachable".to_string())
+                    }
+                    Some(ProbeOutcome::PermissionDenied) => {
+                        ("noreply", None, "perm-denied".to_string())
+                    }
+                    Some(ProbeOutcome::Error(e)) => {
+                        ("error", None, format!("err:{e}"))
+                    }
+                    None => ("pending", None, state.to_string()),
+                };
+
+                ScanExportRow {
+                    ip: format!("{base}.{idx}"),
+                    index: idx,
+                    state,
+                    tier,
+                    rtt_ms,
+                    detail,
+                }
+            })
+            .collect()
+    }
+
+    /// 将主页扫描结果写入 CSV 文件。
+    pub(super) fn export_scan_csv(&mut self) {
+        let rows = self.scan_rows();
+        let mut out = String::from("ip,index,state,tier,rtt_ms,detail\n");
+        for r in &rows {
+            let rtt = r.rtt_ms.map(|v| v.to_string()).unwrap_or_default();
+            out.push_str(&format!(
+                "{},{},{},{},{},{}\n",
+                csv_escape(&r.ip),
+                r.index,
+                r.state,
+                r.tier,
+                rtt,
+                csv_escape(&r.detail),
+            ));
+        }
+
+        let path = "rscping-scan.csv";
+        let text = match std::fs::write(path, out) {
+            Ok(()) => format!("已导出 {path}"),
+            Err(e) => format!("导出 CSV 失败：{e}"),
+        };
+        self.status_notice = Some(text);
+    }
+
+    /// 将主页扫描结果写入 JSON 文件。
+    pub(super) fn export_scan_json(&mut self) {
+        let rows = self.scan_rows();
+        let mut out = String::from("[\n");
+        let len = rows.len();
+        for (i, r) in rows.iter().enumerate() {
+            let rtt = r
+                .rtt_ms
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "null".into());
+            out.push_str(&format!(
+                "  {{\"ip\":\"{}\",\"index\":{},\"state\":\"{}\",\"tier\":\"{}\",\"rtt_ms\":{},\"detail\":\"{}\"}}{}",
+                json_escape(&r.ip),
+                r.index,
+                json_escape(r.state),
+                json_escape(r.tier),
+                rtt,
+                json_escape(&r.detail),
+                if i + 1 == len { "\n" } else { ",\n" },
+            ));
+        }
+        out.push_str("]\n");
+
+        let path = "rscping-scan.json";
+        let text = match std::fs::write(path, out) {
+            Ok(()) => format!("已导出 {path}"),
+            Err(e) => format!("导出 JSON 失败：{e}"),
+        };
+        self.status_notice = Some(text);
     }
 
     fn show_ping_viewport(&mut self, ctx: &egui::Context) {
@@ -479,4 +599,28 @@ impl eframe::App for App {
                 });
         }
     }
+}
+
+fn csv_escape(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c <= '\u{1f}' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            _ => out.push(c),
+        }
+    }
+    out
 }

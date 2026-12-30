@@ -22,6 +22,7 @@ const C_TIMEOUT_FG: Color32 = Color32::from_rgb(107, 124, 144);
 
 impl PingWindow {
     pub(crate) fn draw(&mut self, ui: &mut egui::Ui) {
+        // 窗口尺寸由 ViewportBuilder 设置；此处保留常量引用以避免尺寸漂移。
         let _ = (PING_WIN_W, PING_WIN_H);
 
         ui.vertical(|ui| {
@@ -128,6 +129,7 @@ impl PingWindow {
                     ui.monospace(format!("loss {}", loss));
                 });
                 ui.monospace(format!("超时 {}", self.timeout_total));
+                ui.label("TTL 列显示 —：后端不提供 TTL");
             });
 
             ui.separator();
@@ -215,6 +217,7 @@ impl PingWindow {
             ui.monospace(format!("最大 {}", max));
         });
 
+        ui.label("TTL 列显示 —：后端不提供 TTL");
         ui.separator();
 
         ui.horizontal(|ui| {
@@ -250,7 +253,7 @@ impl PingWindow {
 }
 
 fn draw_spark(painter: &egui::Painter, rect: Rect, points: &[Option<u64>]) {
-    let Some(mut min) = points.iter().flatten().copied().min() else {
+    let Some(min) = points.iter().flatten().copied().min() else {
         return;
     };
     let mut max = points.iter().flatten().copied().max().unwrap_or(min);
@@ -261,7 +264,6 @@ fn draw_spark(painter: &egui::Painter, rect: Rect, points: &[Option<u64>]) {
     if n == 0 {
         return;
     }
-    let _ = &mut min;
 
     let mut prev: Option<egui::Pos2> = None;
     for (i, p) in points.iter().enumerate() {
@@ -272,7 +274,11 @@ fn draw_spark(painter: &egui::Painter, rect: Rect, points: &[Option<u64>]) {
         };
         let Some(ms) = p else {
             prev = None;
-            painter.circle_filled(egui::Pos2::new(x, rect.max.y - 4.0), 2.0, Color32::from_rgb(107, 124, 144));
+            painter.circle_filled(
+                egui::Pos2::new(x, rect.max.y - 4.0),
+                2.0,
+                Color32::from_rgb(107, 124, 144),
+            );
             continue;
         };
         let y = rect.min.y + (1.0 - (*ms - min) as f32 / (max - min) as f32) * rect.height();
