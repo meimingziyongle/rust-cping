@@ -1,15 +1,13 @@
 # rscping
 
-[![CI](https://github.com/https://github.com/meimingziyongle/rust-cping.git/actions/workflows/ci.yml/badge.svg)](https://github.com/https://github.com/meimingziyongle/rust-cping.git/actions/workflows/ci.yml)
-[![Release](https://github.com/https://github.com/meimingziyongle/rust-cping.git/actions/workflows/release.yml/badge.svg)](https://github.com/https://github.com/meimingziyongle/rust-cping.git/actions/workflows/release.yml)
+[![CI](https://github.com/meimingziyongle/rust-cping/actions/workflows/ci.yml/badge.svg)](https://github.com/meimingziyongle/rust-cping/actions/workflows/ci.yml)
+[![Release](https://github.com/meimingziyongle/rust-cping/actions/workflows/release.yml/badge.svg)](https://github.com/meimingziyongle/rust-cping/actions/workflows/release.yml)
 
 `rscping` 是一个面向 Windows 的 C 段群 Ping 工具，提供图形界面和命令行入口。
 
-- GUI：22×12 网格展示 /24 网段，支持状态分档、模式切换、双击高亮、右键运维动作、连续 Ping 窗口。
+- GUI：22×12 网格展示 /24 网段，支持状态分档、有线/无线模式切换、表单/图形双视图、双击高亮、右键运维动作、连续 Ping 窗口；界面配色跟随 Windows 深浅色设置实时切换。
 - CLI：按指定网段执行并发扫描，输出每个 IP 的分档与 RTT，并打印汇总统计。
 - 核心逻辑与平台后端分离：`rscping-core` 不依赖 Win32；`rscping-probe-win` 是唯一直接依赖 `winping-rs` 的 crate。
-
-
 
 ## 项目结构
 
@@ -34,10 +32,11 @@ cargo check --workspace
 cargo build --release
 ```
 
-测试：
+测试与检查：
 
 ```bash
-cargo test -p rscping-core
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 CI 在 Windows runner 上执行：
@@ -55,6 +54,10 @@ cargo run -p rscping-gui
 ```
 
 主页窗口固定为 592×398，网格 22×12，无页面滚动区域。右下角提供有线 / 无线模式图标与状态区间指示。
+
+左上角提供「表单 / 图形」切换：图形模式为 22×12 网格，表单模式为可滚动表格（序号 / IP 地址 / 状态 / 延迟 / 档位），与扫描结果实时同步。IP 前缀采用三段式输入，仅接受数字，满 3 位自动跳段，支持 `.`、回车、Tab、退格回退、左右/上下方向键调整；切换前缀会清空上一次扫描结果。本机 IPv4 会以蓝色描边加右上圆点标出，悬停提示追加「本机 IP」。
+
+配色启动时读取注册表 `AppsUseLightTheme`，运行中每 600ms 轮询，Windows 切换深浅色后界面实时跟随，无需重启。
 
 ### 状态区间配置
 
@@ -86,20 +89,17 @@ wifi.medium = 60
 - 双击在线 IP 格子：高亮在线 IP；再次双击关闭。
 - 双击离线 IP 格子：高亮离线 IP；再次双击关闭。
 - 双击 `0` 或 `255`：高亮异常 IP；再次双击关闭。
-- 鼠标悬停在 IP 格子上：果冻放大与状态色星光粒子。
-- 右键主机：复制 IP、复制 SSH / RDP / Telnet / `ping -t` 命令、打开 HTTP / HTTPS、打开连续 Ping 窗口。
-- `i` 按钮：关于页面。
+- 鼠标悬停在 IP 格子上：统一叠加的高亮描边、果冻放大与状态色星光粒子；悬停文本包含 IP 与 Ping 信息，本机 IP 另附说明。
+- 右键主机：复制 IP、启动 SSH / 远程桌面 (RDP) / Telnet（同时复制对应命令）、打开 HTTP / HTTPS、打开连续 Ping (-t) 窗口；菜单项带自绘悬停高亮。
+- `i` 按钮：关于页面。作者名可点击打开 GitHub 仓库，配置路径可点击在资源管理器中定位 `thresholds.ini`（文件不存在时打开所在目录）。
 
 ### 导出
 
-主页底部状态栏提供 `CSV` / `JSON` 按钮，导出当前 1..=254 扫描结果到当前工作目录：
+主页 footer 提供 `CSV` / `JSON` 按钮，导出主页扫描结果；优先写入 `%USERPROFILE%\Downloads`（目录不存在时回退到当前工作目录），文件名为 `rscping-<前缀>-<时间戳>.csv|json`。导出成功后自动把文件完整路径复制到剪贴板，并以两行居中提示展示（提示不自动换行）。
 
-```text
-rscping-scan.csv
-rscping-scan.json
-```
+连续 Ping 总览提供 `导出 CSV` / `导出 JSON` 按钮，导出当前连续 Ping 记录到当前工作目录，CSV / JSON 均包含 `seq`、`timestamp`、`status`、`rtt_ms`、`ttl` 字段。CLI 直接输出扫描文本与汇总统计。
 
-这两类文件由 `.gitignore` 排除，不进入版本库。
+`rscping-*.csv` / `rscping-*.json` 由 `.gitignore` 排除，不进入版本库。
 
 ### 连续 Ping
 
@@ -107,14 +107,16 @@ rscping-scan.json
 
 | 档位 | 间隔 | 超时 |
 | --- | ---: | ---: |
-| 急速 | 200ms | 180ms |
-| 快 | 500ms | 300ms |
-| 中 | 1000ms | 300ms |
-| 慢 | 1500ms | 300ms |
+| 急速 | 200ms | 300ms |
+| 快 | 500ms | 480ms |
+| 中 | 1000ms | 600ms |
+| 慢 | 1500ms | 600ms |
 
-超时取 `min(300, interval - 20)`。记录使用有界队列，日志显示最近 160 行，统计按当前有效窗口增量维护。CSV / JSON 导出写入当前工作目录。
+超时取 `(interval - 20).clamp(300, 600)`，调宽下限以减少高延迟链路的误判超时。记录使用有界队列（最多 2000 条），日志显示最近 160 行，统计按当前有效窗口增量维护。TTL 列与 CSV / JSON 导出中的 `ttl` 字段取自探测请求的 TTL（`rscping-probe-win` 默认 64）。
 
-`winping-rs` 的 `send4` 只返回 RTT，不提供 TTL；TTL 列显示 `—`。
+实时视图常显 4 个计数器（已发 / 已收 / 超时 / 丢包率）与 MIN / AVG / MAX / JITTER 统计。停止后的总览提供延迟分布直方图与延迟走势图（均为悬停交互，显示高亮柱、参考线、序号与延迟），图表下方给出 6 项专业指标：抖动 Jitter、P50、P95、P99、成功率、最长连成；无回包时显示 `—`。
+
+后台唤醒线程每 80ms 唤醒主页与所有连续 Ping 子视口重绘，切换窗口、失焦或多开时探测不会暂停。
 
 ## 运行 CLI
 

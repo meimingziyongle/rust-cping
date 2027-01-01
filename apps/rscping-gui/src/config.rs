@@ -66,18 +66,31 @@ pub(crate) fn load_thresholds() -> (Thresholds, Option<String>) {
             continue;
         }
         let Some((k, v)) = line.split_once('=') else { continue };
-        let Ok(n) = v.trim().parse::<u64>() else {
-            return (
-                Thresholds::DEFAULT,
-                Some(format!("配置无效：{} 不是数字，已用默认", k.trim())),
-            );
-        };
-        match k.trim() {
-            "wired.fast" => wf = n,
-            "wired.medium" => wm = n,
-            "wifi.fast" => ff = n,
-            "wifi.medium" => fm = n,
-            _ => {} // 忽略未知键，兼容旧配置
+        let key = k.trim();
+        let value = v.trim();
+
+        match key {
+            "wired.fast" | "wired.medium" | "wifi.fast" | "wifi.medium" => {
+                let Ok(n) = value.parse::<u64>() else {
+                    return (
+                        Thresholds::DEFAULT,
+                        Some(format!("配置无效：{} 不是数字，已用默认", key)),
+                    );
+                };
+                match key {
+                    "wired.fast" => wf = n,
+                    "wired.medium" => wm = n,
+                    "wifi.fast" => ff = n,
+                    "wifi.medium" => fm = n,
+                    _ => unreachable!(),
+                }
+            }
+            "mode" => {
+                // 探测模式由界面图标控制，配置文件中的 mode 键仅作兼容忽略。
+            }
+            _ => {
+                // 忽略未知键，兼容旧配置。
+            }
         }
     }
 

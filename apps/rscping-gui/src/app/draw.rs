@@ -1,275 +1,1491 @@
-//! 界面绘制实现。
+//! 主页绘制实现（对齐 rscping-v4.html 的 592×398 布局）。
 
-use super::theme;
-use super::{App, Highlight, Spark};
+use super::{App, Highlight, Kind, Spark, ViewMode, theme};
 use crate::config::ProbeMode;
-use crate::{CELL, COLS, GAP, HOSTS, ROWS, SPARK_CAP, SPARK_LIFE};
+use crate::{CELL, COLS, GAP, HOSTS, ROWS, SPARK_CAP};
 use eframe::egui;
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Vec2};
-use rscping_core::TierRules;
-use std::time::Instant;
+use egui::{
+    Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, Sense, Stroke, Vec2,
+};
+use rscping_core::{ProbeOutcome, Tier, TierRules};
+use std::net::Ipv4Addr;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-/// 为一次悬停生成 8 个粒子，并限制粒子总量。
-fn spawn_sparks(sparks: &mut Vec<Spark>, center: Pos2, color: Color32) {
-    if sparks.len() + 8 > SPARK_CAP {
-        return;
+/// 头部、网格区、底栏的高度：42 + 326 + 28 = 396，窗口 398。
+const HEADER_H: f32 = 42.0;
+const BOARD_H: f32 = 326.0;
+const FOOTER_H: f32 = 28.0;
+
+/// 表单模式的一行数据。
+struct TableRow {
+    idx: usize,
+    ip: String,
+    status: &'static str,
+    tier: &'static str,
+    rtt_ms: Option<u128>,
+    kind: Kind,
+    local: bool,
+}
+
+fn tier_label(tier: Tier) -> &'static str {
+    match tier {
+        Tier::Fast => "fast",
+        Tier::Medium => "medium",
+        Tier::Slow => "slow",
+        Tier::NoReply => "noreply",
+        Tier::Suspect => "suspect",
     }
-    let now = Instant::now();
-    for i in 0..8 {
-        let angle = (i as f32 / 8.0) * std::f32::consts::TAU;
-        let dist = 16.0 + (i as f32) * 2.0;
-        sparks.push(Spark { born: now, angle, dist, color, center });
+}
+
+fn build_date() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let days = secs.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    if m <= 2 {
+        y += 1;
     }
+    format!("{:04}-{:02}-{:02}", y, m, d)
+}
+
+fn spawn_external(label: &str, program: &str, args: &[String]) -> Result<(), String> {
+    std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("start")
+        .arg("")
+        .arg(program)
+        .args(args)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("{}: {}", label, e))
+}
+
+fn open_github() -> Result<(), String> {
+    spawn_external(
+        "GitHub",
+        "https://github.com/meimingziyongle/rust-cping",
+        &[],
+    )
+}
+
+/// 打开配置目录：文件存在时在资源管理器中选中文件，否则打开目录。
+fn reveal_config() -> Result<(), String> {
+    let base = std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| "未找到 APPDATA".to_string())?;
+    let dir = base.join("rscping");
+    let file = dir.join("thresholds.ini");
+    if file.exists() {
+        let mut cmd = std::process::Command::new("explorer");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.raw_arg(format!("/select,\"{}\"", file.display()));
+        }
+        #[cfg(not(windows))]
+        {
+            cmd.arg(&dir);
+        }
+        cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+    } else {
+        let target = if dir.is_dir() { dir } else { base };
+        std::process::Command::new("explorer")
+            .arg(target)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
+fn link_label(ui: &mut egui::Ui, text: &str, font: FontId) -> egui::Response {
+    let resp = ui.add(
+        egui::Label::new(
+            egui::RichText::new(text)
+                .font(font)
+                .color(theme::c_wire())
+                .underline(),
+        )
+        .sense(Sense::click()),
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn kv(ui: &mut egui::Ui, key: &str, value: &str, value_color: Color32) {
+    ui.label(
+        egui::RichText::new(key)
+            .font(FontId::monospace(10.0))
+            .color(theme::c_dim()),
+    );
+    ui.add_space(3.0);
+    ui.label(
+        egui::RichText::new(value)
+            .font(FontId::monospace(10.0))
+            .strong()
+            .color(value_color),
+    );
 }
 
 impl App {
     // ---------- 顶部控制栏 ----------
     pub(super) fn draw_header(&mut self, ui: &mut egui::Ui) {
-        let warn = self.config_warning.clone();
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("rscping").strong().color(theme::C_TEXT));
-            ui.label(egui::RichText::new("C网群PING").small().color(theme::C_DIM_TEXT));
+        let width = ui.available_width();
+        ui.allocate_ui_with_layout(
+            Vec2::new(width, HEADER_H),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                let full = ui.max_rect();
+                ui.painter().rect_filled(full, 0.0, theme::c_win());
+                ui.painter().line_segment(
+                    [full.left_bottom(), full.right_bottom()],
+                    Stroke::new(1.0, theme::c_line()),
+                );
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("i").on_hover_text("关于 Rscping").clicked() {
-                    self.show_about = true;
+                ui.add_space(10.0);
+                for (mode, label) in [(ViewMode::Table, "表单"), (ViewMode::Grid, "图形")] {
+                    let active = self.view_mode == mode;
+                    let fill = if active { theme::c_fast() } else { theme::c_input() };
+                    let fg = if active { theme::c_primary_fg() } else { theme::c_dim() };
+                    let btn = ui.add_sized(
+                        [40.0, 22.0],
+                        egui::Button::new(
+                            egui::RichText::new(label)
+                                .font(FontId::proportional(10.0))
+                                .strong()
+                                .color(fg),
+                        )
+                        .fill(fill),
+                    );
+                    if btn.clicked() {
+                        self.view_mode = mode;
+                    }
+                    ui.add_space(4.0);
                 }
-                if ui
-                    .add_enabled(self.scanning, egui::Button::new("停止"))
-                    .clicked()
-                {
-                    self.stop_scan();
-                }
-                if ui
-                    .add_enabled(!self.scanning, egui::Button::new("开始"))
-                    .clicked()
-                {
-                    self.start_scan();
-                }
-                ui.add(
-                    egui::DragValue::new(&mut self.concurrency)
-                        .range(8..=128)
-                        .speed(1),
-                );
-                ui.add(
-                    egui::DragValue::new(&mut self.timeout_ms)
-                        .range(100..=3000)
-                        .speed(10),
-                );
-                let w = ui.available_width().min(96.0);
-                if ui
-                    .add(egui::TextEdit::singleline(&mut self.prefix).desired_width(w))
-                    .changed()
-                {
-                    self.on_prefix_changed();
-                }
-                if !self.prefix_valid {
-                    ui.colored_label(Color32::from_rgb(192, 57, 43), "!");
-                }
-                if let Some(w) = &warn {
-                    ui.colored_label(Color32::from_rgb(248, 113, 113), w);
-                }
-            });
-        });
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(10.0);
+
+                    // 关于按钮
+                    let i_btn = ui.add_sized(
+                        [22.0, 22.0],
+                        egui::Button::new(
+                            egui::RichText::new("i").strong().color(theme::c_dim()),
+                        )
+                        .fill(theme::c_win()),
+                    );
+                    if i_btn.on_hover_text("关于 Rscping").clicked() {
+                        self.show_about = true;
+                        self.about_closing_enabled = false;
+                    }
+                    ui.add_space(6.0);
+
+                    // 停止
+                    let stop_fill = if self.scanning {
+                        theme::c_input()
+                    } else {
+                        theme::blend(theme::c_input(), theme::c_win(), 0.55)
+                    };
+                    let stop_fg = if self.scanning {
+                        theme::c_text()
+                    } else {
+                        theme::blend(theme::c_dim(), theme::c_win(), 0.7)
+                    };
+                    let stop = ui.add_enabled(
+                        self.scanning,
+                        egui::Button::new(egui::RichText::new("停止").color(stop_fg)).fill(stop_fill),
+                    );
+                    if stop.clicked() {
+                        self.stop_scan();
+                    }
+                    ui.add_space(4.0);
+
+                    // 开始
+                    let start_fill = if self.scanning {
+                        theme::blend(theme::c_fast(), theme::c_win(), 0.35)
+                    } else {
+                        theme::c_fast()
+                    };
+                    let start_fg = if self.scanning {
+                        theme::blend(theme::c_primary_fg(), theme::c_win(), 0.35)
+                    } else {
+                        theme::c_primary_fg()
+                    };
+                    let start = ui.add_enabled(
+                        !self.scanning,
+                        egui::Button::new(
+                            egui::RichText::new("开始").strong().color(start_fg),
+                        )
+                        .fill(start_fill),
+                    );
+                    if start.on_hover_text("扫描当前 /24 网段").clicked() {
+                        self.start_scan();
+                    }
+                    ui.add_space(6.0);
+
+                    // 并发（带文字标签，与 IP 输入框区分）
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(52.0, 22.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        ui.label(
+                            egui::RichText::new("并发")
+                                .font(FontId::proportional(9.0))
+                                .color(theme::c_dim()),
+                        );
+                        let conc = ui
+                            .add_sized(
+                                [30.0, 20.0],
+                                egui::DragValue::new(&mut self.concurrency)
+                                    .range(8..=128)
+                                    .speed(1),
+                            )
+                            .on_hover_text("并发");
+                        let _ = conc;
+                    },
+                    );
+                    ui.add_space(4.0);
+
+                    // 超时
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(52.0, 22.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        ui.label(
+                            egui::RichText::new("超时")
+                                .font(FontId::proportional(9.0))
+                                .color(theme::c_dim()),
+                        );
+                        let timeout = ui
+                            .add_sized(
+                                [30.0, 20.0],
+                                egui::DragValue::new(&mut self.timeout_ms)
+                                    .range(100..=3000)
+                                    .speed(10),
+                            )
+                            .on_hover_text("探测超时 ms（非状态区间）");
+                        let _ = timeout;
+                    },
+                    );
+                    ui.add_space(6.0);
+
+                    // 三段 IP 输入（Windows 控制面板式交互）：独立底框，与超时/并发区分
+                    egui::Frame::new()
+                        .fill(theme::c_win())
+                        .stroke(Stroke::new(1.0, theme::c_widget_border()))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(4, 2))
+                        .show(ui, |ui| {
+                            self.draw_ip_input(ui);
+                        });
+                    ui.add_space(4.0);
+
+                    // 网卡设备选择（芯片 logo，点击展开下拉列表）
+                    let nics = self.nics.to_vec();
+                    egui::ComboBox::from_id_salt("nic_selector")
+                        .width(38.0)
+                        .height(260.0)
+                        .selected_text("")
+                        .icon(theme::draw_nic_icon)
+                        .show_ui(ui, |ui| {
+                            ui.set_min_width(190.0);
+                            ui.label(
+                                egui::RichText::new("本机网卡 / 更多")
+                                    .small()
+                                    .color(theme::c_dim()),
+                            );
+                            ui.separator();
+                            if nics.is_empty() {
+                                ui.label(
+                                    egui::RichText::new("未发现可用 IPv4 网卡")
+                                        .small()
+                                        .color(theme::c_dim()),
+                                );
+                            }
+                            for nic in &nics {
+                                let label = if nic.is_default {
+                                    format!("{}（当前）", nic.label())
+                                } else {
+                                    nic.label()
+                                };
+                                if ui.button(label).clicked() {
+                                    self.set_nic(&nic.prefix_text());
+                                    ui.close();
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text("本机网卡 / 更多");
+                });
+            },
+        );
     }
 
-    // ---------- 格子 ----------
-    pub(super) fn draw_cell(
+    // ---------- IP 三段输入（Windows 控制面板交互） ----------
+    fn seg_push(&mut self, fi: usize, ch: char) {
+        if self.seg_select {
+            self.segs[fi].clear();
+            self.seg_select = false;
+        }
+        if self.segs[fi].len() >= 3 {
+            return;
+        }
+        self.segs[fi].push(ch);
+        self.on_prefix_changed();
+        if self.segs[fi].len() == 3 {
+            self.normalize_seg(fi);
+            if fi < 2 {
+                self.seg_focus = Some(fi + 1);
+                self.seg_select = true;
+            }
+        }
+    }
+
+    fn seg_commit_jump(&mut self, fi: usize) {
+        self.normalize_seg(fi);
+        if fi < 2 {
+            self.seg_focus = Some(fi + 1);
+            self.seg_select = true;
+        } else {
+            self.seg_focus = None;
+            self.seg_select = false;
+        }
+    }
+
+    fn seg_backspace(&mut self, fi: usize) {
+        if self.seg_select {
+            self.seg_select = false;
+            if !self.segs[fi].is_empty() {
+                self.segs[fi].clear();
+                self.on_prefix_changed();
+            }
+        } else if self.segs[fi].pop().is_some() {
+            self.on_prefix_changed();
+        } else if fi > 0 {
+            self.seg_focus = Some(fi - 1);
+            self.seg_select = true;
+        }
+    }
+
+    fn seg_move(&mut self, fi: usize, dir: i32) {
+        self.normalize_seg(fi);
+        let next = if dir < 0 { fi.saturating_sub(1) } else { (fi + 1).min(2) };
+        self.seg_focus = Some(next);
+        self.seg_select = true;
+    }
+
+    fn seg_step(&mut self, fi: usize, delta: i32) {
+        self.seg_select = false;
+        let cur: i32 = self.segs[fi].parse().unwrap_or(0);
+        let n = (cur + delta).clamp(0, 255);
+        self.segs[fi] = n.to_string();
+        self.on_prefix_changed();
+    }
+
+    pub(super) fn draw_ip_input(&mut self, ui: &mut egui::Ui) {
+        let seg_w = 26.0_f32;
+        let gap = 8.0_f32;
+        let h = 20.0_f32;
+        let total = seg_w * 3.0 + gap * 2.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(total, h), Sense::hover());
+        let seg_rect = |i: usize| {
+            Rect::from_min_size(
+                Pos2::new(rect.min.x + i as f32 * (seg_w + gap), rect.min.y),
+                Vec2::new(seg_w, h),
+            )
+        };
+
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        let clicked = if ui.input(|i| i.pointer.primary_clicked()) { pointer } else { None };
+        let mut hit: Option<usize> = None;
+        if let Some(p) = clicked {
+            for i in 0..3 {
+                if seg_rect(i).contains(p) {
+                    hit = Some(i);
+                }
+            }
+        }
+        if let Some(i) = hit {
+            self.seg_focus = Some(i);
+            self.seg_select = true;
+        } else if clicked.is_some()
+            && let Some(f) = self.seg_focus.take()
+        {
+            self.normalize_seg(f);
+            self.seg_select = false;
+        }
+
+        if let Some(fi) = self.seg_focus {
+            let events = ui.input(|i| i.events.clone());
+            let mut blur = false;
+            for ev in events {
+                match ev {
+                    egui::Event::Text(text) => {
+                        for ch in text.chars() {
+                            if ch.is_ascii_digit() {
+                                self.seg_push(fi, ch);
+                            } else if ch == '.' || ch == '。' {
+                                self.seg_commit_jump(fi);
+                            }
+                        }
+                    }
+                    egui::Event::Key { key, pressed: true, .. } => match key {
+                        egui::Key::Backspace => self.seg_backspace(fi),
+                        egui::Key::Delete => self.seg_select = false,
+                        egui::Key::Enter | egui::Key::Tab => {
+                            self.seg_commit_jump(fi);
+                            if fi == 2 {
+                                blur = true;
+                            }
+                        }
+                        egui::Key::ArrowLeft => self.seg_move(fi, -1),
+                        egui::Key::ArrowRight => self.seg_move(fi, 1),
+                        egui::Key::ArrowUp => self.seg_step(fi, 1),
+                        egui::Key::ArrowDown => self.seg_step(fi, -1),
+                        egui::Key::Escape => blur = true,
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+            if blur {
+                if let Some(f) = self.seg_focus.take() {
+                    self.normalize_seg(f);
+                }
+                self.seg_select = false;
+            }
+        }
+
+        let painter = ui.painter();
+        for i in 0..3 {
+            let r = seg_rect(i);
+            let focused = self.seg_focus == Some(i);
+            if focused {
+                painter.rect_filled(r, 3.0, theme::c_input());
+                painter.rect_stroke(
+                    r,
+                    3.0,
+                    Stroke::new(1.0, theme::c_wire()),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let text = self.segs[i].clone();
+            let font = FontId::monospace(11.0);
+            let galley = painter.layout_no_wrap(text.clone(), font.clone(), theme::c_text());
+            let gsize = galley.size();
+            let tx = r.center().x - gsize.x * 0.5;
+            let ty = r.center().y - gsize.y * 0.5;
+            if focused && self.seg_select && !text.is_empty() {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(tx - 1.0, r.min.y + 2.0),
+                        Vec2::new(gsize.x + 2.0, r.height() - 4.0),
+                    ),
+                    2.0,
+                    theme::c_wire_on_bg(),
+                );
+            }
+            painter.galley(Pos2::new(tx, ty), galley, theme::c_text());
+            if focused && !self.seg_select {
+                let caret_x = tx + painter.layout_no_wrap(text, font, theme::c_text()).size().x + 1.0;
+                painter.line_segment(
+                    [
+                        Pos2::new(caret_x, r.min.y + 3.0),
+                        Pos2::new(caret_x, r.max.y - 3.0),
+                    ],
+                    Stroke::new(1.0, theme::c_wire()),
+                );
+            }
+            if i < 2 {
+                painter.text(
+                    Pos2::new(r.max.x + gap * 0.5, r.center().y),
+                    Align2::CENTER_CENTER,
+                    ".",
+                    FontId::monospace(11.0),
+                    theme::c_dim(),
+                );
+            }
+        }
+    }
+
+    // ---------- 网格 ----------
+    pub(super) fn draw_matrix(&mut self, ui: &mut egui::Ui) {
+        let width = ui.available_width();
+        let (board, _) = ui.allocate_exact_size(Vec2::new(width, BOARD_H), Sense::hover());
+        let painter = ui.painter_at(board);
+        painter.rect_filled(board, 0.0, theme::c_board());
+        // 顶部微光：用几层低透明度椭圆近似 radial-gradient（浅色浅蓝 / 深色青蓝）。
+        let cx = board.center().x;
+        let glow_rgb = if theme::is_dark() { (40, 90, 130) } else { (96, 165, 250) };
+        for (w, h, a) in [(420.0_f32, 170.0_f32, 14u8), (300.0, 120.0, 10), (190.0, 80.0, 8)] {
+            let r = Rect::from_center_size(
+                Pos2::new(cx, board.min.y + 10.0 + h * 0.35),
+                Vec2::new(w, h),
+            );
+            painter.rect_filled(
+                r,
+                h * 0.5,
+                Color32::from_rgba_unmultiplied(glow_rgb.0, glow_rgb.1, glow_rgb.2, a),
+            );
+        }
+
+        let origin = Pos2::new(board.min.x + 10.0, board.min.y + 10.0);
+        let hl = self.hl;
+        let rules = self.rules();
+        for slot in 0..(COLS * ROWS) {
+            if slot >= HOSTS {
+                break;
+            }
+            let row = slot / COLS;
+            let col = slot % COLS;
+            let rect = Rect::from_min_size(
+                origin
+                    + Vec2::new(
+                        col as f32 * (CELL + GAP),
+                        row as f32 * (CELL + GAP),
+                    ),
+                Vec2::splat(CELL),
+            );
+            self.draw_cell(ui, slot, rect, hl, rules);
+        }
+        // 悬停高亮统一在全部格子绘制完后叠加，避免被相邻格子覆盖导致“显示 bug”。
+        self.draw_hover_overlay(ui, board);
+        self.draw_sparks(ui, board);
+    }
+
+    fn draw_hover_overlay(&self, ui: &egui::Ui, board: Rect) {
+        let Some(idx) = self.hovered_cell else {
+            return;
+        };
+        if idx == 0 || idx == 255 {
+            return;
+        }
+        let origin = Pos2::new(board.min.x + 10.0, board.min.y + 10.0);
+        let row = idx / COLS;
+        let col = idx % COLS;
+        let rect = Rect::from_min_size(
+            origin
+                + Vec2::new(
+                    col as f32 * (CELL + GAP),
+                    row as f32 * (CELL + GAP),
+                ),
+            Vec2::splat(CELL),
+        );
+        let cell = &self.cells[idx];
+        let center = rect.center() + Vec2::new(cell.dx, cell.dy);
+        let draw = Rect::from_center_size(center, rect.size() * cell.scale.pos);
+        let rules = self.rules();
+        let style = theme::cell_style(self.kind_of(idx, rules), self.hl, ui.input(|i| i.time));
+        let [r, g, b, _] = style.glow.to_array();
+        let painter = ui.painter_at(board);
+        for (expand, alpha, w) in [
+            (1.0_f32, 80u8, 1.2_f32),
+            (3.0, 36, 2.0),
+            (6.0, 16, 2.6),
+        ] {
+            painter.rect_stroke(
+                draw.expand(expand),
+                2.5 + expand * 0.4,
+                Stroke::new(w, Color32::from_rgba_unmultiplied(r, g, b, alpha)),
+                egui::StrokeKind::Outside,
+            );
+        }
+        painter.rect_stroke(
+            draw,
+            2.5,
+            Stroke::new(1.6, style.glow),
+            egui::StrokeKind::Outside,
+        );
+    }
+
+    fn draw_cell(
         &mut self,
         ui: &mut egui::Ui,
         idx: usize,
-        size: Vec2,
+        rect: Rect,
         hl: Highlight,
         rules: TierRules,
     ) {
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
-        if idx >= HOSTS {
-            return;
-        }
+        let response = ui.interact(rect, ui.scope_id().with(("cell", idx)), Sense::click_and_drag());
         let disabled = idx == 0 || idx == 255;
-        let time = ui.input(|i| i.time);
 
         if response.double_clicked() {
             self.on_double_click(idx);
         }
 
         if disabled {
-            response.on_hover_text("双击高亮异常IP");
+            let response = response.on_hover_text("双击高亮异常IP");
+            let hovered = response.hovered();
+            self.paint_cell(ui, idx, rect, hl, rules, hovered, false);
             return;
         }
 
         let ip = format!("{}.{}", self.base_string(), idx);
+        let kind = self.kind_of(idx, rules);
+        let is_local = ip
+            .parse::<Ipv4Addr>()
+            .map(|a| self.local_ips.contains(&a))
+            .unwrap_or(false);
+        let mut hover = match self.cells[idx].outcome.as_ref() {
+            Some(ProbeOutcome::Alive { rtt }) => {
+                let tier = self.cells[idx]
+                    .outcome
+                    .as_ref()
+                    .map(|o| o.tier_with(&rules))
+                    .unwrap_or(Tier::NoReply);
+                format!("{} · {} ms · {}", ip, rtt.as_millis(), tier_label(tier))
+            }
+            _ => format!("{} · 无响应", ip),
+        };
+        if is_local {
+            hover.push_str(" · 本机 IP");
+        }
+        let response = response.on_hover_text(hover);
+
+        // 右键菜单
         response.context_menu(|ui| {
-            if ui.button("复制 IP").clicked() {
-                ui.copy_text(ip.clone());
+            ui.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+            ui.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+            ui.style_mut().visuals.widgets.hovered.weak_bg_fill = theme::c_menu_hover();
+            ui.style_mut().spacing.button_padding = Vec2::new(8.0, 5.0);
+            ui.set_min_width(190.0);
+            ui.set_max_width(190.0);
+
+            let detail = match self.cells[idx].outcome.as_ref() {
+                Some(o) if o.is_alive() => {
+                    let rtt = match o {
+                        ProbeOutcome::Alive { rtt } => rtt.as_millis(),
+                        _ => 0,
+                    };
+                    format!(" · {} ms · {}", rtt, tier_label(o.tier_with(&rules)))
+                }
+                _ => " · 无响应".to_string(),
+            };
+            ui.label(
+                egui::RichText::new(format!("{}{}", ip, detail))
+                    .font(FontId::monospace(11.0))
+                    .color(theme::c_text()),
+            );
+            ui.separator();
+
+            if menu_item(ui, "复制 IP").clicked() {
+                ui.ctx().copy_text(ip.clone());
+                self.set_notice(format!("已复制 {}", ip));
+                ui.close();
             }
             ui.separator();
-            if ui.button("SSH (root)").clicked() {
-                ui.copy_text(format!("ssh root@{ip}"));
+            if menu_item(ui, "SSH (root)").clicked() {
+                let cmd = format!("ssh root@{}", ip);
+                ui.ctx().copy_text(cmd.clone());
+                let args = vec![format!("root@{}", ip)];
+                self.set_notice(match spawn_external("SSH", "ssh", &args) {
+                    Ok(()) => format!("已启动 SSH，已复制命令：{cmd}"),
+                    Err(e) => format!("启动 SSH 失败：{e}"),
+                });
+                ui.close();
             }
-            if ui.button("远程桌面 (RDP)").clicked() {
-                ui.copy_text(format!("mstsc /v:{ip}"));
+            if menu_item(ui, "远程桌面 (RDP)").clicked() {
+                let cmd = format!("mstsc /v:{}", ip);
+                ui.ctx().copy_text(cmd.clone());
+                let args = vec![format!("/v:{}", ip)];
+                self.set_notice(match spawn_external("RDP", "mstsc", &args) {
+                    Ok(()) => format!("已启动远程桌面，已复制命令：{cmd}"),
+                    Err(e) => format!("启动 RDP 失败：{e}"),
+                });
+                ui.close();
             }
-            if ui.button("Telnet").clicked() {
-                ui.copy_text(format!("telnet {ip}"));
+            if menu_item(ui, "Telnet").clicked() {
+                let cmd = format!("telnet {}", ip);
+                ui.ctx().copy_text(cmd.clone());
+                let args = vec![ip.clone()];
+                self.set_notice(match spawn_external("Telnet", "telnet", &args) {
+                    Ok(()) => format!("已启动 Telnet，已复制命令：{cmd}"),
+                    Err(e) => format!("启动 Telnet 失败：{e}"),
+                });
+                ui.close();
             }
             ui.separator();
-            if ui.button("打开网页 (HTTP)").clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(format!("http://{ip}")));
+            if menu_item(ui, "打开网页 (HTTP)").clicked() {
+                let url = format!("http://{}", ip);
+                self.set_notice(match spawn_external("浏览器", &url, &[]) {
+                    Ok(()) => format!("已打开 {}", url),
+                    Err(e) => format!("打开 HTTP 失败：{e}"),
+                });
+                ui.close();
             }
-            if ui.button("打开网页 (HTTPS)").clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(format!("https://{ip}")));
+            if menu_item(ui, "打开网页 (HTTPS)").clicked() {
+                let url = format!("https://{}", ip);
+                self.set_notice(match spawn_external("浏览器", &url, &[]) {
+                    Ok(()) => format!("已打开 {}", url),
+                    Err(e) => format!("打开 HTTPS 失败：{e}"),
+                });
+                ui.close();
             }
             ui.separator();
-            if ui.button("连续 Ping (-t)").clicked() {
+            if menu_item(ui, "连续 Ping (-t)").clicked() {
+                ui.ctx().copy_text(format!("ping -t {}", ip));
                 self.open_ping(&ip);
+                ui.close();
             }
         });
 
-        let group = self.group_of(idx);
-        let (bg, fg) = theme::cell_colors(&self.cells[idx], group, hl, rules, time);
-        let glow = theme::glow_of(&self.cells[idx], group, hl, rules);
-
         let hovered = response.hovered();
-        let mut spawn = false;
+        if hovered {
+            self.hovered_cell = Some(idx);
+        }
+        let mut enter_hover = false;
         {
             let cell = &mut self.cells[idx];
             if hovered && !cell.was_hovered {
                 cell.was_hovered = true;
                 cell.scale.set_target(1.12);
-                spawn = true;
-            } else if !hovered && cell.was_hovered {
+                enter_hover = true;
+            } else if !hovered && cell.was_hovered && !cell.dragging {
                 cell.was_hovered = false;
                 cell.scale.set_target(1.0);
             }
             if response.dragged() {
                 let d = response.drag_delta();
+                let dt = ui.input(|i| i.stable_dt).max(0.008);
                 cell.dx += d.x;
                 cell.dy += d.y;
-                cell.dvx = d.x * 110.0;
-                cell.dvy = d.y * 110.0;
+                cell.dvx = (d.x / dt).clamp(-1200.0, 1200.0);
+                cell.dvy = (d.y / dt).clamp(-1200.0, 1200.0);
                 cell.dragging = true;
-                cell.scale.set_target(1.12);
+                cell.scale.set_target(1.08);
             } else if cell.dragging {
                 cell.dragging = false;
-                cell.scale.set_target(1.0);
+                cell.scale.set_target(if hovered { 1.12 } else { 1.0 });
             }
         }
-        if spawn {
-            spawn_sparks(&mut self.sparks, rect.center(), glow);
+        if enter_hover {
+            let color = theme::cell_style(kind, hl, ui.input(|i| i.time)).glow;
+            self.spawn_sparks(rect.center(), color);
         }
 
+        self.paint_cell(ui, idx, rect, hl, rules, hovered, is_local);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_cell(
+        &mut self,
+        ui: &egui::Ui,
+        idx: usize,
+        rect: Rect,
+        hl: Highlight,
+        rules: TierRules,
+        hovered: bool,
+        is_local: bool,
+    ) {
+        let time = ui.input(|i| i.time);
+        let kind = self.kind_of(idx, rules);
+        let style = theme::cell_style(kind, hl, time);
         let cell = &self.cells[idx];
         let center = rect.center() + Vec2::new(cell.dx, cell.dy);
-        let draw_rect = Rect::from_center_size(center, size * cell.scale.pos);
-
+        let scale = cell.scale.pos;
+        let draw = Rect::from_center_size(center, rect.size() * scale);
         let painter = ui.painter();
-        painter.rect_filled(draw_rect, 5.0, bg);
-        if hovered {
-            painter.rect_stroke(draw_rect, 5.0, (1.0, glow), egui::StrokeKind::Outside);
+
+        match style.stripes {
+            Some((bg, stripe)) => {
+                fill_striped_rounded(painter, draw, 2.5, bg, stripe);
+                if let Some(inset) = style.inset {
+                    painter.rect_stroke(
+                        draw.shrink(0.5),
+                        2.0,
+                        Stroke::new(1.0, inset),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if kind == Kind::Dis && hovered {
+                    painter.rect_stroke(
+                        draw.shrink(0.5),
+                        2.0,
+                        Stroke::new(1.0, theme::c_widget_border_hover()),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
+            None => {
+                painter.rect_filled(draw, 2.5, style.bg);
+                if let Some(inset) = style.inset {
+                    painter.rect_stroke(
+                        draw.shrink(0.5),
+                        2.0,
+                        Stroke::new(1.0, inset),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
         }
-        let font_size = (size.x * 0.42).clamp(9.0, 11.0);
+
         painter.text(
-            draw_rect.center(),
+            draw.center(),
             Align2::CENTER_CENTER,
             idx.to_string(),
-            FontId::monospace(font_size),
-            fg,
+            FontId::monospace(10.0),
+            style.fg,
         );
-    }
 
-    fn draw_sparks(&mut self, ui: &mut egui::Ui) {
-        let now = Instant::now();
-        self.sparks.retain(|s| now.duration_since(s.born) < SPARK_LIFE);
-        let painter = ui.painter();
-        for s in &self.sparks {
-            let t = now.duration_since(s.born).as_secs_f32() / 0.7;
-            let p = s.center + Vec2::new(s.angle.cos(), s.angle.sin()) * (s.dist * t);
-            let r = (1.6 * (1.0 - t)).max(0.4);
-            painter.circle_filled(p, r, s.color);
+        // 本机 IP 特殊高亮：无字符，仅描边 + 右上角小圆点；悬停提示中附加“本机 IP”。
+        if is_local && kind != Kind::Dis {
+            painter.rect_stroke(
+                draw.shrink(0.9),
+                1.8,
+                Stroke::new(1.8, theme::c_local()),
+                egui::StrokeKind::Inside,
+            );
+            painter.circle_filled(
+                Pos2::new(draw.max.x - 4.6, draw.min.y + 4.6),
+                2.0,
+                theme::c_local(),
+            );
         }
     }
 
-    pub(super) fn draw_matrix(&mut self, ui: &mut egui::Ui) {
-        let by_w = (ui.available_width() - GAP * (COLS - 1) as f32) / COLS as f32;
-        let by_h = (ui.available_height() - GAP * (ROWS - 1) as f32) / ROWS as f32;
-        let w = by_w.min(by_h).floor().clamp(20.0, CELL);
-        let size = Vec2::splat(w);
-        let hl = self.hl;
-        let rules = self.rules();
-
-        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
-        for row in 0..ROWS {
-            ui.horizontal(|ui| {
-                for col in 0..COLS {
-                    self.draw_cell(ui, row * COLS + col, size, hl, rules);
-                }
+    fn spawn_sparks(&mut self, center: Pos2, color: Color32) {
+        if self.sparks.len() + 8 > SPARK_CAP {
+            return;
+        }
+        let now = Instant::now();
+        let mut items = Vec::with_capacity(8);
+        for i in 0..8 {
+            let angle = (i as f32 / 8.0) * std::f32::consts::TAU + self.next_rand() * 0.4;
+            let dist = 16.0 + self.next_rand() * 16.0;
+            let life_ms = 520.0 + self.next_rand() * 220.0;
+            items.push(Spark {
+                born: now,
+                angle,
+                dist,
+                color,
+                center,
+                life_ms,
             });
         }
-        self.draw_sparks(ui);
+        self.sparks.extend(items);
+    }
+
+    fn draw_sparks(&mut self, ui: &egui::Ui, clip: Rect) {
+        let now = Instant::now();
+        self.sparks
+            .retain(|s| now.duration_since(s.born).as_secs_f32() * 1000.0 < s.life_ms);
+        let painter = ui.painter_at(clip);
+        for s in &self.sparks {
+            let elapsed_ms = now.duration_since(s.born).as_secs_f32() * 1000.0;
+            let t = (elapsed_ms / s.life_ms).clamp(0.0, 1.0);
+            let e = 1.0 - (1.0 - t).powi(3);
+            let p = s.center + Vec2::new(s.angle.cos(), s.angle.sin()) * (s.dist * e);
+            let [r, g, b, _] = s.color.to_array();
+            let alpha = ((1.0 - t) * 235.0) as u8;
+            let radius = (1.5 * (1.0 - 0.8 * t)).max(0.3);
+            painter.circle_filled(p, radius, Color32::from_rgba_unmultiplied(r, g, b, alpha));
+        }
+    }
+
+    // ---------- 表单模式 ----------
+    pub(super) fn draw_table(&mut self, ui: &mut egui::Ui) {
+        let width = ui.available_width();
+        let (board, _) = ui.allocate_exact_size(Vec2::new(width, BOARD_H), Sense::hover());
+        let painter = ui.painter_at(board);
+        painter.rect_filled(board, 0.0, theme::c_board());
+        let inner = Rect::from_min_max(
+            Pos2::new(board.min.x + 10.0, board.min.y + 8.0),
+            Pos2::new(board.max.x - 10.0, board.max.y - 8.0),
+        );
+        painter.rect_filled(inner, 8.0, theme::c_win());
+        painter.rect_stroke(inner, 8.0, Stroke::new(1.0, theme::c_line()), egui::StrokeKind::Inside);
+
+        let rules = self.rules();
+        let base = self.base_string();
+        let header_h = 24.0_f32;
+        let head = Rect::from_min_size(inner.min, Vec2::new(inner.width(), header_h));
+        painter.rect_filled(
+            Rect::from_min_max(inner.min, Pos2::new(inner.max.x, head.max.y)),
+            8.0,
+            theme::c_input(),
+        );
+        for (dx, label) in [
+            (14.0_f32, "序号"),
+            (64.0, "IP 地址"),
+            (206.0, "状态"),
+            (286.0, "延迟"),
+            (372.0, "档位"),
+        ] {
+            painter.text(
+                Pos2::new(inner.min.x + dx, head.center().y),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(10.0),
+                theme::c_dim(),
+            );
+        }
+        painter.line_segment(
+            [Pos2::new(inner.min.x, head.max.y), Pos2::new(inner.max.x, head.max.y)],
+            Stroke::new(1.0, theme::c_line()),
+        );
+
+        let rows: Vec<TableRow> = (0..HOSTS)
+            .map(|idx| {
+                let ip = format!("{base}.{idx}");
+                let kind = self.kind_of(idx, rules);
+                let rtt_ms = match self.cells[idx].outcome.as_ref() {
+                    Some(ProbeOutcome::Alive { rtt }) => Some(rtt.as_millis()),
+                    _ => None,
+                };
+                let status = match kind {
+                    Kind::Fast | Kind::Medium | Kind::Slow => "在线",
+                    Kind::NoReply => "无响应",
+                    Kind::Suspect => "异常",
+                    Kind::Scan => "扫描中",
+                    Kind::Idle => "待扫描",
+                    Kind::Dis => "保留",
+                };
+                let tier = match kind {
+                    Kind::Fast => "fast",
+                    Kind::Medium => "medium",
+                    Kind::Slow => "slow",
+                    Kind::NoReply => "noreply",
+                    Kind::Suspect => "suspect",
+                    Kind::Scan => "scan",
+                    Kind::Idle => "idle",
+                    Kind::Dis => "disabled",
+                };
+                let local = ip
+                    .parse::<Ipv4Addr>()
+                    .map(|a| self.local_ips.contains(&a))
+                    .unwrap_or(false);
+                TableRow {
+                    idx,
+                    ip,
+                    status,
+                    tier,
+                    rtt_ms,
+                    kind,
+                    local,
+                }
+            })
+            .collect();
+
+        let list_rect = Rect::from_min_max(Pos2::new(inner.min.x, head.max.y + 1.0), inner.max);
+        let mut list_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(list_rect)
+                .layout(Layout::top_down(Align::LEFT)),
+        );
+        list_ui.set_clip_rect(list_rect);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show_rows(&mut list_ui, 22.0, rows.len(), |ui, range| {
+                for row in &rows[range] {
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(list_rect.width(), 22.0), Sense::hover());
+                    let p = ui.painter();
+                    p.line_segment(
+                        [Pos2::new(r.min.x, r.max.y - 0.5), Pos2::new(r.max.x, r.max.y - 0.5)],
+                        Stroke::new(1.0, theme::c_line()),
+                    );
+                    let color = match row.kind {
+                        Kind::Fast => theme::c_fast(),
+                        Kind::Medium => theme::c_med(),
+                        Kind::Slow => theme::c_slow(),
+                        Kind::NoReply => theme::c_dim(),
+                        Kind::Scan => theme::c_wire(),
+                        _ => theme::c_dim2(),
+                    };
+                    let mono = FontId::monospace(11.0);
+                    p.text(
+                        Pos2::new(r.min.x + 14.0, r.center().y),
+                        Align2::LEFT_CENTER,
+                        format!("{:03}", row.idx),
+                        mono.clone(),
+                        theme::c_dim(),
+                    );
+                    let mut ip_x = r.min.x + 64.0;
+                    if row.local {
+                        p.circle_filled(Pos2::new(ip_x + 3.0, r.center().y), 2.2, theme::c_local());
+                        ip_x += 10.0;
+                    }
+                    p.text(
+                        Pos2::new(ip_x, r.center().y),
+                        Align2::LEFT_CENTER,
+                        &row.ip,
+                        mono.clone(),
+                        theme::c_text(),
+                    );
+                    p.text(
+                        Pos2::new(r.min.x + 206.0, r.center().y),
+                        Align2::LEFT_CENTER,
+                        row.status,
+                        FontId::proportional(11.0),
+                        color,
+                    );
+                    let rtt = row
+                        .rtt_ms
+                        .map(|ms| format!("{} ms", ms))
+                        .unwrap_or_else(|| "—".into());
+                    p.text(
+                        Pos2::new(r.min.x + 286.0, r.center().y),
+                        Align2::LEFT_CENTER,
+                        rtt,
+                        mono.clone(),
+                        color,
+                    );
+                    p.text(
+                        Pos2::new(r.min.x + 372.0, r.center().y),
+                        Align2::LEFT_CENTER,
+                        row.tier,
+                        mono,
+                        theme::c_dim(),
+                    );
+                }
+            });
     }
 
     // ---------- 底部状态栏 ----------
     pub(super) fn draw_footer(&mut self, ui: &mut egui::Ui) {
-        let warn = self.config_warning.clone();
-        let notice = self.status_notice.clone();
-        let mode = self.mode;
-        let hl = self.hl;
         let rules = self.rules();
+        let mode = self.mode;
+        let width = ui.available_width();
+        ui.allocate_ui_with_layout(
+            Vec2::new(width, FOOTER_H),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                let full = ui.max_rect();
+                ui.painter().rect_filled(full, 0.0, theme::c_input());
+                ui.painter().line_segment(
+                    [full.left_top(), full.right_top()],
+                    Stroke::new(1.0, theme::c_line()),
+                );
 
-        ui.horizontal(|ui| {
-            ui.monospace(format!("网段 {}.0/24", self.base_string()));
-            ui.separator();
-            ui.monospace(format!("在线 {}", self.alive));
-            ui.separator();
-            let dur = match (self.started_at, self.finished_at) {
-                (Some(s), Some(f)) => f.duration_since(s),
-                (Some(s), None) => s.elapsed(),
-                _ => std::time::Duration::ZERO,
-            };
-            if let Some(w) = &warn {
-                ui.colored_label(Color32::from_rgb(248, 113, 113), w);
-            } else {
-                ui.monospace(format!("用时 {:.2}s", dur.as_secs_f64()));
-            }
-            if let Some(n) = &notice {
-                ui.separator();
-                ui.colored_label(Color32::from_rgb(159, 179, 200), n);
-            }
-            if hl != Highlight::None {
-                ui.separator();
-                ui.colored_label(Color32::from_rgb(31, 214, 127), hl.label());
-            }
+                ui.add_space(10.0);
+                let net = if self.prefix_valid {
+                    format!("{}.0/24", self.base_string())
+                } else {
+                    "无效网段".to_string()
+                };
+                kv(ui, "网段", &net, theme::c_text());
+                ui.add_space(10.0);
+                kv(ui, "在线", &self.alive.to_string(), theme::c_text());
+                ui.add_space(10.0);
+                let dur = match (self.started_at, self.finished_at) {
+                    (Some(s), Some(f)) => f.duration_since(s),
+                    (Some(s), None) => s.elapsed(),
+                    _ => std::time::Duration::ZERO,
+                };
+                kv(ui, "用时", &format!("{:.2}s", dur.as_secs_f64()), theme::c_text());
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let p = theme::palette();
-                let caps = [
-                    (p[0], format!("<{}", rules.fast_max_ms())),
-                    (p[1], format!("{}-{}", rules.fast_max_ms(), rules.medium_max_ms())),
-                    (p[2], format!(">{}", rules.medium_max_ms())),
-                    (Color32::from_rgb(74, 90, 108), "无响应".to_string()),
-                ];
-                for (c, label) in caps.iter().rev() {
-                    ui.monospace(label);
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(9.0, 9.0), Sense::hover());
-                    ui.painter().rect_filled(r, 2.0, *c);
+                if self.has_results() {
+                    ui.add_space(8.0);
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new("CSV").font(FontId::monospace(9.0))))
+                        .on_hover_text("导出主页扫描结果 CSV")
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.export_home(&ctx, false);
+                    }
+                    ui.add_space(2.0);
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new("JSON").font(FontId::monospace(9.0))))
+                        .on_hover_text("导出主页扫描结果 JSON")
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.export_home(&ctx, true);
+                    }
                 }
 
-                let wired_on = mode == ProbeMode::Wired;
-                let wifi_on = mode == ProbeMode::Wifi;
-                if theme::draw_mode_icon(ui, false, wifi_on).clicked() {
-                    self.mode = ProbeMode::Wifi;
-                }
-                if theme::draw_mode_icon(ui, true, wired_on).clicked() {
-                    self.mode = ProbeMode::Wired;
-                }
-                if ui.button("JSON").clicked() {
-                    self.export_scan_json();
-                }
-                if ui.button("CSV").clicked() {
-                    self.export_scan_csv();
-                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(10.0);
+                    // 固定图例宽度（取有线/无线两套规则文案的最大宽度），切换模式时图标不位移。
+                    let wired_w = legend_widths(ui, self.thresholds.for_mode(ProbeMode::Wired));
+                    let wifi_w = legend_widths(ui, self.thresholds.for_mode(ProbeMode::Wifi));
+                    let max_w = [
+                        wired_w[0].max(wifi_w[0]),
+                        wired_w[1].max(wifi_w[1]),
+                        wired_w[2].max(wifi_w[2]),
+                        wired_w[3].max(wifi_w[3]),
+                    ];
+                    draw_legend(ui, rules, &max_w);
+                    ui.add_space(10.0);
+                    if theme::draw_mode_icon(ui, false, mode == ProbeMode::Wifi, "无线模式（WiFi）").clicked() {
+                        self.toggle_mode(ProbeMode::Wifi);
+                    }
+                    ui.add_space(4.0);
+                    if theme::draw_mode_icon(ui, true, mode == ProbeMode::Wired, "有线模式（RJ45）").clicked() {
+                        self.toggle_mode(ProbeMode::Wired);
+                    }
+                });
+            },
+        );
+    }
+
+    // ---------- 关于窗口 ----------
+    pub(super) fn draw_about(&mut self, ctx: &egui::Context) {
+        if !self.show_about {
+            self.about_closing_enabled = false;
+            return;
+        }
+
+        let can_close = self.about_closing_enabled;
+        self.about_closing_enabled = true;
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+
+        let frame = egui::Frame::new()
+            .fill(theme::c_dialog())
+            .stroke(Stroke::new(1.0, theme::c_line()))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(20, 18))
+            .shadow(egui::epaint::Shadow {
+                offset: [0, 12],
+                blur: 32,
+                spread: 0,
+                color: Color32::from_black_alpha(48),
             });
+
+        let window = egui::Window::new("关于 Rscping")
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.label(
+                    egui::RichText::new("关于 Rscping")
+                        .font(FontId::proportional(15.0))
+                        .strong()
+                        .color(theme::c_text()),
+                );
+                ui.add_space(12.0);
+                egui::Grid::new("about_grid")
+                    .num_columns(2)
+                    .spacing([10.0, 6.0])
+                    .show(ui, |ui| {
+                        let small = FontId::proportional(12.0);
+                        let mono = FontId::monospace(11.0);
+                        let rows: [(&str, String); 6] = [
+                            ("作者", "meimingziyongle + deepseek".into()),
+                            ("灵感来源", "CPing 0.9（唐开春，2004）".into()),
+                            ("技术栈", "Rust · egui · winping-rs · tokio".into()),
+                            ("构建日期", build_date()),
+                            ("版本", "0.1.0 · v4".into()),
+                            ("配置", "%APPDATA%\\rscping\\thresholds.ini".into()),
+                        ];
+                        for (k, v) in rows {
+                            ui.add_sized(
+                                [78.0, 18.0],
+                                egui::Label::new(
+                                    egui::RichText::new(k).font(small.clone()).color(theme::c_dim()),
+                                ),
+                            );
+                            match k {
+                                "作者" => {
+                                    if link_label(ui, &v, mono.clone()).clicked() {
+                                        let _ = open_github();
+                                    }
+                                }
+                                "配置" => {
+                                    if link_label(ui, &v, mono.clone()).clicked() {
+                                        let _ = reveal_config();
+                                    }
+                                }
+                                _ => {
+                                    ui.add(egui::Label::new(
+                                        egui::RichText::new(v)
+                                            .font(mono.clone())
+                                            .color(theme::c_text_soft()),
+                                    ));
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+
+        let about_rect = window.map(|w| w.response.rect);
+        let outside = ctx.input(|i| {
+            if !i.pointer.primary_clicked() {
+                return false;
+            }
+            let Some(pos) = i.pointer.interact_pos() else {
+                return false;
+            };
+            about_rect.is_some_and(|r| !r.contains(pos))
         });
+
+        // 无关闭按钮、无提示语：点击窗口外任意位置或按 Esc 即自动关闭。
+        if esc || (can_close && outside) {
+            self.show_about = false;
+            self.about_closing_enabled = false;
+            self.set_notice("已关闭关于窗口");
+        }
+    }
+
+    // ---------- Toast ----------
+    pub(super) fn draw_toast(&mut self, ctx: &egui::Context) {
+        let Some(text) = self.notice_text() else {
+            return;
+        };
+        let lines = toast_lines(&text);
+        egui::Area::new(egui::Id::unique("rscping_toast"))
+            .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -22.0))
+            .order(egui::Order::Foreground)
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(theme::c_toast_bg())
+                    .stroke(Stroke::new(1.0, theme::c_toast_border()))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(14, 8))
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            for (i, line) in lines.iter().enumerate() {
+                                if i > 0 {
+                                    ui.add_space(2.0);
+                                }
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(line)
+                                            .font(FontId::monospace(12.0))
+                                            .color(theme::c_toast_text()),
+                                    )
+                                    .wrap_mode(egui::TextWrapMode::Extend),
+                                );
+                            }
+                        });
+                    });
+            });
+    }
+}
+
+/// 右键菜单项：整行可点，自绘 hover 高亮背景。
+fn menu_item(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect.shrink2(Vec2::new(2.0, 1.0)), 4.0, theme::c_menu_hover());
+    }
+    ui.painter().text(
+        Pos2::new(rect.min.x + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.0),
+        theme::c_text(),
+    );
+    response
+}
+
+/// 提示文本：不自动换行；过长时按 `\n` 或 `；` 拆成两段居中展示。
+fn toast_lines(text: &str) -> Vec<String> {
+    if text.contains('\n') {
+        return text
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+    }
+    if text.chars().count() > 42
+        && let Some(idx) = text.find('；')
+    {
+        let (a, b) = text.split_at(idx);
+        let rest = b.trim_start_matches('；').trim();
+        if !a.trim().is_empty() && !rest.is_empty() {
+            return vec![a.trim().to_string(), rest.to_string()];
+        }
+    }
+    vec![text.to_string()]
+}
+
+fn legend_labels(rules: TierRules) -> [String; 4] {
+    [
+        format!("<{}", rules.fast_max_ms()),
+        format!("{}-{}", rules.fast_max_ms(), rules.medium_max_ms()),
+        format!(">{}", rules.medium_max_ms()),
+        "无响应".to_string(),
+    ]
+}
+
+fn legend_widths(ui: &egui::Ui, rules: TierRules) -> [f32; 4] {
+    let font = FontId::monospace(10.0);
+    let labels = legend_labels(rules);
+    let mut out = [0.0_f32; 4];
+    for (i, t) in labels.iter().enumerate() {
+        out[i] = ui
+            .painter()
+            .layout_no_wrap(t.clone(), font.clone(), Color32::WHITE)
+            .size()
+            .x;
+    }
+    out
+}
+
+fn draw_legend(ui: &mut egui::Ui, rules: TierRules, slot_widths: &[f32; 4]) {
+    let p = theme::palette();
+    let labels = legend_labels(rules);
+    let swatches = [p[0], p[1], p[2], theme::c_legend_nore()];
+    let font = FontId::monospace(10.0);
+    let pad = 10.0;
+    let sw = 9.0;
+    let gap_in = 4.0;
+    let gap = 9.0;
+    let mut total = pad * 2.0 + sw + gap_in + slot_widths[0];
+    for w in &slot_widths[1..] {
+        total += gap + sw + gap_in + *w;
+    }
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(total, 22.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 11.0, theme::c_win());
+    painter.rect_stroke(
+        rect,
+        11.0,
+        Stroke::new(1.0, theme::c_line()),
+        egui::StrokeKind::Inside,
+    );
+    let mut x = rect.min.x + pad;
+    for (i, label) in labels.iter().enumerate() {
+        let sw_rect = Rect::from_min_size(
+            Pos2::new(x, rect.center().y - sw * 0.5),
+            Vec2::splat(sw),
+        );
+        painter.rect_filled(sw_rect, 2.0, swatches[i]);
+        painter.text(
+            Pos2::new(x + sw + gap_in, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font.clone(),
+            theme::c_text_soft2(),
+        );
+        x += sw + gap_in + slot_widths[i] + gap;
+    }
+}
+
+// ---------- 圆角斜纹填充（仅 0 / 255 使用） ----------
+
+/// 以顺时针顺序返回圆角矩形边界点。
+fn rounded_rect_points(rect: Rect, radius: f32) -> Vec<Pos2> {
+    let r = radius
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5)
+        .max(0.0);
+    let centers = [
+        (Pos2::new(rect.max.x - r, rect.min.y + r), -90.0_f32, 0.0_f32),
+        (Pos2::new(rect.max.x - r, rect.max.y - r), 0.0, 90.0),
+        (Pos2::new(rect.min.x + r, rect.max.y - r), 90.0, 180.0),
+        (Pos2::new(rect.min.x + r, rect.min.y + r), 180.0, 270.0),
+    ];
+    let mut pts = Vec::with_capacity(20);
+    for (c, a0, a1) in centers {
+        for s in 0..=4 {
+            let a = (a0 + (a1 - a0) * s as f32 / 4.0).to_radians();
+            pts.push(c + Vec2::new(a.cos(), a.sin()) * r);
+        }
+    }
+    pts
+}
+
+fn cross(a: Vec2, b: Vec2) -> f32 {
+    a.x * b.y - a.y * b.x
+}
+
+/// Sutherland–Hodgman：把凸多边形 subject 裁剪到凸多边形 clip 内。
+fn clip_polygon(subject: &[Pos2], clip: &[Pos2]) -> Vec<Pos2> {
+    let mut area = 0.0_f32;
+    for i in 0..clip.len() {
+        let a = clip[i];
+        let b = clip[(i + 1) % clip.len()];
+        area += a.x * b.y - b.x * a.y;
+    }
+    let sign = if area >= 0.0 { 1.0 } else { -1.0 };
+    let mut out: Vec<Pos2> = subject.to_vec();
+    for i in 0..clip.len() {
+        if out.is_empty() {
+            break;
+        }
+        let a = clip[i];
+        let b = clip[(i + 1) % clip.len()];
+        let edge = Vec2::new(b.x - a.x, b.y - a.y);
+        let inside = |p: Pos2| sign * cross(edge, Vec2::new(p.x - a.x, p.y - a.y)) >= -1e-4;
+        let input = std::mem::take(&mut out);
+        for j in 0..input.len() {
+            let cur = input[j];
+            let prev = input[(j + input.len() - 1) % input.len()];
+            let cur_in = inside(cur);
+            let prev_in = inside(prev);
+            if cur_in != prev_in {
+                let dir = Vec2::new(cur.x - prev.x, cur.y - prev.y);
+                let denom = cross(dir, edge);
+                if denom.abs() > 1e-6 {
+                    let t = cross(Vec2::new(a.x - prev.x, a.y - prev.y), edge) / denom;
+                    out.push(prev + dir * t.clamp(0.0, 1.0));
+                }
+            }
+            if cur_in {
+                out.push(cur);
+            }
+        }
+    }
+    out
+}
+
+/// 圆角矩形内填充 45° 斜纹，条纹被严格裁剪在圆角轮廓内，不会溢出到相邻格子。
+fn fill_striped_rounded(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    bg: Color32,
+    stripe: Color32,
+) {
+    painter.rect_filled(rect, radius, bg);
+    let clip = rounded_rect_points(rect, radius);
+    let step = 8.5_f32;
+    let band = 3.8_f32;
+    let h = rect.height();
+    let mut k = rect.min.x - h - band;
+    while k < rect.max.x + band {
+        let a = Pos2::new(k + h, rect.min.y - 1.0);
+        let b = Pos2::new(k, rect.max.y + 1.0);
+        let dir = (b - a).normalized();
+        let n = Vec2::new(-dir.y, dir.x) * (band * 0.5);
+        let quad = [a + n, b + n, b - n, a - n];
+        let clipped = clip_polygon(&quad, &clip);
+        if clipped.len() >= 3 {
+            painter.add(egui::Shape::convex_polygon(clipped, stripe, Stroke::NONE));
+        }
+        k += step;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn striped_clip_stays_inside_rounded_rect() {
+        let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(24.0));
+        let clip = rounded_rect_points(rect, 2.5);
+        assert!(clip.len() >= 16);
+        let quad = [
+            Pos2::new(-5.0, -5.0),
+            Pos2::new(50.0, -5.0),
+            Pos2::new(50.0, 50.0),
+            Pos2::new(-5.0, 50.0),
+        ];
+        let out = clip_polygon(&quad, &clip);
+        assert!(out.len() >= 3);
+        for p in out {
+            assert!(p.x >= rect.min.x - 0.02 && p.x <= rect.max.x + 0.02, "x 越界: {p:?}");
+            assert!(p.y >= rect.min.y - 0.02 && p.y <= rect.max.y + 0.02, "y 越界: {p:?}");
+        }
     }
 }

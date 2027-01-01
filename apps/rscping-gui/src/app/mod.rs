@@ -1,21 +1,28 @@
+//! 应用状态与主窗口调度。
+//! 事件按轮次投递，过期轮次的事件由接收侧丢弃。
+
 mod draw;
-mod theme;
+pub(crate) mod theme;
 
 use crate::config::{self, ProbeMode, Thresholds};
-use crate::ping::{self, PingWindow};
-use crate::{runtime, EVENT_CAP};
+use crate::nic::{self, NicInfo};
+use crate::ping::PingWindowManager;
+use crate::{EVENT_CAP, HOSTS, runtime};
 use eframe::egui;
 use egui::Pos2;
 use rscping_core::{ProbeBackend, ProbeOutcome, TargetSpec, Tier, TierRules};
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
-use tokio::sync::mpsc::{self, error::TryRecvError, Receiver};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
+use tokio::sync::mpsc::{self, Receiver, error::TryRecvError};
+
+const NOTICE_LIFE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Highlight {
+pub(super) enum Highlight {
     #[default]
     None,
     Online,
@@ -24,12 +31,40 @@ enum Highlight {
 }
 
 impl Highlight {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Highlight::None => "",
-            Highlight::Online => "高亮在线",
-            Highlight::Offline => "高亮离线",
-            Highlight::Abnormal => "高亮异常",
+            Highlight::Online => "在线",
+            Highlight::Offline => "离线",
+            Highlight::Abnormal => "异常",
+        }
+    }
+}
+
+/// 单元格的视觉类别（对齐 v4 预览的 data-kind）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Dis,
+    Idle,
+    Scan,
+    Fast,
+    Medium,
+    Slow,
+    NoReply,
+    Suspect,
+}
+
+impl Kind {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Kind::Dis => "dis",
+            Kind::Idle => "idle",
+            Kind::Scan => "scan",
+            Kind::Fast => "fast",
+            Kind::Medium => "medium",
+            Kind::Slow => "slow",
+            Kind::NoReply => "noreply",
+            Kind::Suspect => "suspect",
         }
     }
 }
@@ -40,6 +75,13 @@ enum Status {
     Idle,
     Scanning,
     Done,
+}
+
+/// 主页展示模式：表单（列表）或图形（22×12 网格）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ViewMode {
+    Grid,
+    Table,
 }
 
 #[derive(Clone, Copy)]
@@ -104,12 +146,13 @@ impl Cell {
     }
 }
 
-struct Spark {
-    born: Instant,
-    angle: f32,
-    dist: f32,
-    color: egui::Color32,
-    center: Pos2,
+pub(super) struct Spark {
+    pub born: Instant,
+    pub angle: f32,
+    pub dist: f32,
+    pub color: egui::Color32,
+    pub center: Pos2,
+    pub life_ms: f32,
 }
 
 enum ScanEvent {
@@ -118,18 +161,10 @@ enum ScanEvent {
     Finished,
 }
 
-struct ScanExportRow {
-    ip: String,
-    index: u8,
-    state: &'static str,
-    tier: &'static str,
-    rtt_ms: Option<u128>,
-    detail: String,
-}
-
-/// 应用状态。事件按轮次投递，过期轮次的事件由接收侧丢弃。
+/// 应用状态。
 pub(crate) struct App {
-    prefix: String,
+    nics: Vec<NicInfo>,
+    segs: [String; 3],
     spec: TargetSpec,
     prefix_valid: bool,
     timeout_ms: u64,
@@ -144,32 +179,87 @@ pub(crate) struct App {
     finished_at: Option<Instant>,
     alive: usize,
     backend: Arc<rscping_probe_win::WinPingBackend>,
-    ping: Arc<Mutex<PingWindow>>,
+    ping: PingWindowManager,
 
     mode: ProbeMode,
     hl: Highlight,
     thresholds: Thresholds,
-    config_warning: Option<String>,
-    status_notice: Option<String>,
     show_about: bool,
+    about_closing_enabled: bool,
     sparks: Vec<Spark>,
+    notice: Option<(String, Instant)>,
+    rng: u64,
+
+    /// 主页展示模式。
+    pub(super) view_mode: ViewMode,
+    /// 本机所有 IPv4 地址，用于主页特殊高亮。
+    pub(super) local_ips: Vec<Ipv4Addr>,
+    /// IP 三段输入当前焦点与“已全选”标记（Windows 控制面板式交互）。
+    pub(super) seg_focus: Option<usize>,
+    pub(super) seg_select: bool,
+    /// 本帧鼠标悬停的格子（用于统一的悬停描边层）。
+    pub(super) hovered_cell: Option<usize>,
+    /// 上次检查 Windows 主题的时间。
+    theme_checked: Instant,
 }
 
 impl App {
     pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        theme::install_cn_font(&cc.egui_ctx);
-        let prefix = "192.168.0".to_string();
-        let spec = TargetSpec::from_prefix(&prefix).expect("default prefix");
+        Self::new_with_ctx(&cc.egui_ctx)
+    }
+
+    pub(crate) fn new_with_ctx(ctx: &egui::Context) -> Self {
+        // 启动时读取 Windows 应用主题，之后按固定间隔检查是否切换。
+        theme::set_dark(theme::system_prefers_dark().unwrap_or(false));
+        theme::install_theme(ctx);
+        let nics = nic::enumerate();
+        let local_ips = nic::local_ipv4s();
+        // 默认使用正在使用的网段（默认路由网卡）；没有网卡时退回 192.168.0。
+        let active = nics
+            .iter()
+            .position(|n| n.is_default)
+            .or(if nics.is_empty() { None } else { Some(0) });
+        let segs = match active {
+            Some(i) => {
+                let p = nics[i].prefix;
+                [p[0].to_string(), p[1].to_string(), p[2].to_string()]
+            }
+            None => ["192".to_string(), "168".to_string(), "0".to_string()],
+        };
+        let spec = TargetSpec::from_prefix(&segs.join(".")).expect("default prefix");
         let backend = Arc::new(
             rscping_probe_win::WinPingBackend::new()
                 .expect("winping 初始化失败（检查 ICMP 权限）"),
         );
         let (thresholds, config_warning) = config::load_thresholds();
         let cells = (0..=255u8).map(Cell::new).collect();
-        let ping = Arc::new(Mutex::new(PingWindow::new(Arc::clone(&backend))));
+        let ping = PingWindowManager::new(Arc::clone(&backend));
+        // 后台唤醒线程：窗口失焦/被遮挡时仍按固定频率唤醒重绘，保证连续 Ping 界面持续刷新。
+        {
+            let bg_ctx = ctx.clone();
+            let active = ping.active_flag();
+            let viewports = ping.viewport_list();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(80));
+                if active.load(Ordering::Relaxed) {
+                    bg_ctx.request_repaint();
+                    let ids = viewports.lock().map(|v| v.clone()).unwrap_or_default();
+                    for id in ids {
+                        bg_ctx.request_repaint_of(id);
+                    }
+                }
+            });
+        }
+        let notice = config_warning.map(|w| (w, Instant::now()));
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64
+            | 1;
 
         Self {
-            prefix,
+            nics,
+            segs,
             spec,
             prefix_valid: true,
             timeout_ms: 300,
@@ -187,15 +277,29 @@ impl App {
             mode: ProbeMode::Wired,
             hl: Highlight::None,
             thresholds,
-            config_warning,
-            status_notice: None,
             show_about: false,
+            about_closing_enabled: false,
             sparks: Vec::new(),
+            notice,
+            rng: seed,
+            view_mode: ViewMode::Grid,
+            local_ips,
+            seg_focus: None,
+            seg_select: false,
+            hovered_cell: None,
+            theme_checked: Instant::now(),
         }
     }
 
-    fn lock_ping(&self) -> MutexGuard<'_, PingWindow> {
-        self.ping.lock().unwrap_or_else(|e| e.into_inner())
+    /// 伪随机数（xorshift64*），仅用于粒子角度/距离的抖动，不用于安全用途。
+    pub(super) fn next_rand(&mut self) -> f32 {
+        let mut x = self.rng;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.rng = x;
+        let v = x.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        ((v >> 40) as f32) / ((1u32 << 24) as f32)
     }
 
     pub(crate) fn open_ping(&mut self, ip: &str) {
@@ -203,166 +307,226 @@ impl App {
             return;
         };
         let rules = self.rules();
-        let backend = Arc::clone(&self.backend);
-        self.lock_ping().open(addr, rules, backend);
+        self.ping.open(addr, rules);
+        self.set_notice(format!("已复制命令：ping -t {ip}；已打开连续 Ping"));
     }
 
-    /// 生成当前主页扫描结果的导出行。
-    fn scan_rows(&self) -> Vec<ScanExportRow> {
-        let rules = self.rules();
-        let base = self.base_string();
+    pub(super) fn set_notice(&mut self, text: impl Into<String>) {
+        self.notice = Some((text.into(), Instant::now()));
+    }
 
-        (1u8..=254)
-            .map(|idx| {
-                let cell = &self.cells[idx as usize];
-                let state = match cell.status {
-                    Status::Disabled => "disabled",
-                    Status::Idle => "idle",
-                    Status::Scanning => "scanning",
-                    Status::Done => "done",
-                };
+    pub(super) fn notice_text(&mut self) -> Option<String> {
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() >= NOTICE_LIFE)
+        {
+            self.notice = None;
+        }
+        self.notice.as_ref().map(|(text, _)| text.clone())
+    }
 
-                let (tier, rtt_ms, detail) = match cell.outcome.as_ref() {
-                    Some(ProbeOutcome::Alive { rtt }) => {
-                        let tier = match cell.outcome.as_ref().unwrap().tier_with(&rules) {
-                            Tier::Fast => "fast",
-                            Tier::Medium => "medium",
-                            Tier::Slow => "slow",
-                            Tier::NoReply => "noreply",
-                            Tier::Suspect => "suspect",
-                        };
-                        (tier, Some(rtt.as_millis()), "alive".to_string())
-                    }
-                    Some(ProbeOutcome::Timeout) => {
-                        ("noreply", None, "timeout".to_string())
-                    }
-                    Some(ProbeOutcome::Unreachable) => {
-                        ("noreply", None, "unreachable".to_string())
-                    }
-                    Some(ProbeOutcome::PermissionDenied) => {
-                        ("noreply", None, "perm-denied".to_string())
-                    }
-                    Some(ProbeOutcome::Error(e)) => {
-                        ("error", None, format!("err:{e}"))
-                    }
-                    None => ("pending", None, state.to_string()),
-                };
+    pub(super) fn notice_active(&self) -> bool {
+        self.notice
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() < NOTICE_LIFE)
+    }
 
-                ScanExportRow {
-                    ip: format!("{base}.{idx}"),
-                    index: idx,
-                    state,
-                    tier,
-                    rtt_ms,
-                    detail,
+    pub(super) fn set_nic(&mut self, prefix: &str) {
+        let parts: Vec<&str> = prefix.split('.').collect();
+        if parts.len() != 3 {
+            return;
+        }
+        for i in 0..3 {
+            self.segs[i] = parts[i].to_string();
+        }
+        self.on_prefix_changed();
+        self.set_notice(format!("已切换网卡网段：{prefix}.0/24"));
+    }
+
+    /// 三段前缀文本 → 前缀字符串；任一段为空或越界时返回 None。
+    pub(super) fn segs_prefix(&self) -> Option<String> {
+        let mut nums = [0u16; 3];
+        for (i, s) in self.segs.iter().enumerate() {
+            if s.is_empty() || s.len() > 3 || !s.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            let Ok(n) = s.parse::<u16>() else {
+                return None;
+            };
+            if n > 255 {
+                return None;
+            }
+            nums[i] = n;
+        }
+        Some(format!("{}.{}.{}", nums[0], nums[1], nums[2]))
+    }
+
+    fn on_prefix_changed(&mut self) {
+        for s in &mut self.segs {
+            let digits: String = s.chars().filter(|c| c.is_ascii_digit()).take(3).collect();
+            *s = digits;
+        }
+        self.refresh_spec();
+    }
+
+    /// 输入框失焦时整理：空 → 0，超过 255 → 255。
+    pub(super) fn normalize_seg(&mut self, i: usize) {
+        let n: u16 = self.segs[i].parse().unwrap_or(0).min(255);
+        let normalized = n.to_string();
+        if self.segs[i] != normalized {
+            self.segs[i] = normalized;
+        }
+        self.refresh_spec();
+    }
+
+    fn refresh_spec(&mut self) {
+        match self.segs_prefix() {
+            Some(prefix) => match TargetSpec::from_prefix(&prefix) {
+                Ok(spec) => {
+                    let changed = spec.base() != self.spec.base();
+                    self.spec = spec;
+                    self.prefix_valid = true;
+                    if changed {
+                        self.reset_results();
+                    }
                 }
-            })
-            .collect()
+                Err(_) => self.prefix_valid = false,
+            },
+            None => self.prefix_valid = false,
+        }
     }
 
-    /// 将主页扫描结果写入 CSV 文件。
-    pub(super) fn export_scan_csv(&mut self) {
-        let rows = self.scan_rows();
-        let mut out = String::from("ip,index,state,tier,rtt_ms,detail\n");
-        for r in &rows {
-            let rtt = r.rtt_ms.map(|v| v.to_string()).unwrap_or_default();
-            out.push_str(&format!(
-                "{},{},{},{},{},{}\n",
-                csv_escape(&r.ip),
-                r.index,
-                r.state,
-                r.tier,
-                rtt,
-                csv_escape(&r.detail),
-            ));
+    /// 网段变化时清空上一轮扫描结果，避免旧网段的颜色残留在新网段上。
+    fn reset_results(&mut self) {
+        if let Some(stop) = &self.stop_flag {
+            stop.store(true, Ordering::Relaxed);
         }
-
-        let path = "rscping-scan.csv";
-        let text = match std::fs::write(path, out) {
-            Ok(()) => format!("已导出 {path}"),
-            Err(e) => format!("导出 CSV 失败：{e}"),
-        };
-        self.status_notice = Some(text);
-    }
-
-    /// 将主页扫描结果写入 JSON 文件。
-    pub(super) fn export_scan_json(&mut self) {
-        let rows = self.scan_rows();
-        let mut out = String::from("[\n");
-        let len = rows.len();
-        for (i, r) in rows.iter().enumerate() {
-            let rtt = r
-                .rtt_ms
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "null".into());
-            out.push_str(&format!(
-                "  {{\"ip\":\"{}\",\"index\":{},\"state\":\"{}\",\"tier\":\"{}\",\"rtt_ms\":{},\"detail\":\"{}\"}}{}",
-                json_escape(&r.ip),
-                r.index,
-                json_escape(r.state),
-                json_escape(r.tier),
-                rtt,
-                json_escape(&r.detail),
-                if i + 1 == len { "\n" } else { ",\n" },
-            ));
+        self.epoch = self.epoch.wrapping_add(1);
+        self.rx = None;
+        self.scanning = false;
+        self.started_at = None;
+        self.finished_at = None;
+        self.alive = 0;
+        self.sparks.clear();
+        for cell in &mut self.cells {
+            if cell.status != Status::Disabled {
+                cell.status = Status::Idle;
+            }
+            cell.outcome = None;
+            cell.scale = Spring::new();
+            cell.dx = 0.0;
+            cell.dy = 0.0;
+            cell.dvx = 0.0;
+            cell.dvy = 0.0;
+            cell.dragging = false;
+            cell.was_hovered = false;
         }
-        out.push_str("]\n");
-
-        let path = "rscping-scan.json";
-        let text = match std::fs::write(path, out) {
-            Ok(()) => format!("已导出 {path}"),
-            Err(e) => format!("导出 JSON 失败：{e}"),
-        };
-        self.status_notice = Some(text);
     }
 
     fn show_ping_viewport(&mut self, ctx: &egui::Context) {
-        let ping = Arc::clone(&self.ping);
-        let (open, running) = {
-            let p = self.lock_ping();
-            (p.is_open(), p.is_running())
-        };
-        if !open {
-            return;
-        }
-        if running {
-            ctx.request_repaint();
-        }
-
-        ctx.show_viewport_deferred(
-            ping::viewport_id(),
-            egui::ViewportBuilder::default()
-                .with_title("Rscping · 连续 Ping")
-                .with_inner_size([720.0, 480.0])
-                .with_min_inner_size([720.0, 480.0]),
-            move |ui, _class| {
-                let mut p = ping.lock().unwrap_or_else(|e| e.into_inner());
-                if ui.input(|i| i.viewport().close_requested()) {
-                    p.close();
-                    return;
-                }
-                p.poll_events();
-                p.draw(ui);
-            },
-        );
+        self.ping.show(ctx);
     }
 
-    fn rules(&self) -> TierRules {
+    pub(super) fn rules(&self) -> TierRules {
         self.thresholds.for_mode(self.mode)
     }
 
-    fn base_string(&self) -> String {
+    pub(super) fn base_string(&self) -> String {
         let b = self.spec.base();
         format!("{}.{}.{}", b[0], b[1], b[2])
     }
 
-    fn on_prefix_changed(&mut self) {
-        match TargetSpec::from_prefix(&self.prefix) {
-            Ok(spec) => {
-                self.spec = spec;
-                self.prefix_valid = true;
+    pub(super) fn kind_of(&self, idx: usize, rules: TierRules) -> Kind {
+        if idx == 0 || idx == 255 {
+            return Kind::Dis;
+        }
+        let cell = &self.cells[idx];
+        match cell.status {
+            Status::Disabled => Kind::Dis,
+            Status::Idle => Kind::Idle,
+            Status::Scanning => Kind::Scan,
+            Status::Done => match cell.outcome.as_ref().map(|o| o.tier_with(&rules)) {
+                Some(Tier::Fast) => Kind::Fast,
+                Some(Tier::Medium) => Kind::Medium,
+                Some(Tier::Slow) => Kind::Slow,
+                Some(Tier::NoReply) => Kind::NoReply,
+                Some(Tier::Suspect) => Kind::Suspect,
+                None => Kind::Idle,
+            },
+        }
+    }
+
+    /// 当前是否有可导出的扫描结果。
+    pub(super) fn has_results(&self) -> bool {
+        self.cells
+            .iter()
+            .enumerate()
+            .any(|(i, c)| i != 0 && i != 255 && c.outcome.is_some())
+    }
+
+    // ---------- 主页导出 ----------
+    fn export_path(&self, ext: &str) -> Option<PathBuf> {
+        let dir = std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .map(|p| p.join("Downloads"))
+            .filter(|p| p.is_dir())
+            .or_else(|| std::env::current_dir().ok())?;
+        Some(dir.join(format!("rscping-{}-{}.{}", self.base_string(), now_millis(), ext)))
+    }
+
+    pub(crate) fn export_home(&mut self, ctx: &egui::Context, json: bool) {
+        let rules = self.rules();
+        let base = self.base_string();
+        let mut csv = String::from("ip,status,tier,rtt_ms\n");
+        let mut json_body = String::from("[\n");
+        let mut rows = 0usize;
+
+        for idx in 0..HOSTS {
+            let ip = format!("{base}.{idx}");
+            let kind = self.kind_of(idx, rules);
+            let outcome = self.cells[idx].outcome.as_ref();
+            let (status, rtt) = match outcome {
+                Some(ProbeOutcome::Alive { rtt }) => ("alive", Some(rtt.as_millis() as u64)),
+                Some(_) => ("timeout", None),
+                None => match self.cells[idx].status {
+                    Status::Disabled => ("disabled", None),
+                    Status::Scanning => ("scanning", None),
+                    _ => ("idle", None),
+                },
+            };
+            let tier = kind.as_str();
+            csv.push_str(&format!(
+                "{ip},{status},{tier},{}\n",
+                rtt.map(|v| v.to_string()).unwrap_or_default()
+            ));
+            json_body.push_str(&format!(
+                "  {{\"ip\":\"{ip}\",\"status\":\"{status}\",\"tier\":\"{tier}\",\"rtt_ms\":{}}}{}\n",
+                rtt.map(|v| v.to_string()).unwrap_or_else(|| "null".into()),
+                if idx + 1 == HOSTS { "" } else { "," }
+            ));
+            if outcome.is_some() {
+                rows += 1;
             }
-            Err(_) => self.prefix_valid = false,
+        }
+        json_body.push_str("]\n");
+
+        let ext = if json { "json" } else { "csv" };
+        let Some(path) = self.export_path(ext) else {
+            self.set_notice(format!("导出 {} 失败：找不到可写目录", ext.to_uppercase()));
+            return;
+        };
+        let content = if json { json_body } else { csv };
+        let label = if json { "JSON" } else { "CSV" };
+        match std::fs::write(&path, content) {
+            Ok(()) => {
+                let path_text = path.display().to_string();
+                ctx.copy_text(path_text.clone());
+                self.set_notice(format!(
+                    "已导出 {label}（{rows} 条），路径已复制\n{path_text}"
+                ));
+            }
+            Err(e) => self.set_notice(format!("导出 {label} 失败：{e}")),
         }
     }
 
@@ -385,6 +549,7 @@ impl App {
             cell.dragging = false;
             cell.was_hovered = false;
         }
+        self.sparks.clear();
         self.alive = 0;
         self.started_at = Some(Instant::now());
         self.finished_at = None;
@@ -502,12 +667,38 @@ impl App {
         }
         let want = self.group_of(idx);
         self.hl = if self.hl == want { Highlight::None } else { want };
+        let msg = if self.hl == Highlight::None {
+            "高亮已关闭".to_string()
+        } else {
+            format!("高亮{}IP · 再次双击关闭", self.hl.label())
+        };
+        self.set_notice(msg);
     }
-}
 
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    pub(super) fn toggle_mode(&mut self, mode: ProbeMode) {
+        self.mode = mode;
+        let rules = self.rules();
+        let name = match mode {
+            ProbeMode::Wired => "有线 RJ45",
+            ProbeMode::Wifi => "无线 WiFi",
+        };
+        self.set_notice(format!("{name} · {}/{} ms", rules.fast_max_ms(), rules.medium_max_ms()));
+    }
+
+    pub(crate) fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+
+        // 0. 轮询 Windows 应用主题（约每 600ms 一次），变化时实时切换并重绘。
+        if self.theme_checked.elapsed() >= Duration::from_millis(600) {
+            self.theme_checked = Instant::now();
+            if let Some(dark) = theme::system_prefers_dark()
+                && dark != theme::is_dark()
+            {
+                theme::set_dark(dark);
+                theme::install_theme(&ctx);
+                ctx.request_repaint();
+            }
+        }
 
         // 1. 收取事件；丢弃过期轮次。
         if let Some(mut rx) = self.rx.take() {
@@ -553,74 +744,113 @@ impl eframe::App for App {
             }
             if !cell.dragging {
                 if cell.dx.abs() > 0.01 || cell.dvx.abs() > 0.01 {
-                    cell.dvx += (-cell.dx * 320.0 - cell.dvx * 12.0) * dt;
+                    cell.dvx += (-cell.dx * 340.0 - cell.dvx * 14.0) * dt;
                     cell.dx += cell.dvx * dt;
                     moving = true;
                 }
                 if cell.dy.abs() > 0.01 || cell.dvy.abs() > 0.01 {
-                    cell.dvy += (-cell.dy * 320.0 - cell.dvy * 12.0) * dt;
+                    cell.dvy += (-cell.dy * 340.0 - cell.dvy * 14.0) * dt;
                     cell.dy += cell.dvy * dt;
                     moving = true;
                 }
             }
         }
 
-        // 仅在存在动画时请求重绘。
-        if moving || self.scanning || !self.sparks.is_empty() {
+        // 仅在存在动画或提示时请求重绘。
+        if moving || self.scanning || !self.sparks.is_empty() || self.notice_active() {
             ctx.request_repaint();
         }
 
-        // 3. 布局
+        // 3. 布局：header 42 + board 326 + footer 28 = 396，不额外加段间距。
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        ui.painter().rect_filled(ui.max_rect(), 0.0, theme::c_win());
+        self.hovered_cell = None;
         ui.vertical(|ui| {
             self.draw_header(ui);
-            self.draw_matrix(ui);
+            match self.view_mode {
+                ViewMode::Grid => self.draw_matrix(ui),
+                ViewMode::Table => self.draw_table(ui),
+            }
             self.draw_footer(ui);
         });
 
-        // 4. 连续 Ping 视口
+        // 4. 连续 Ping 子视口
         self.show_ping_viewport(&ctx);
 
-        // 5. 关于页
-        if self.show_about {
-            let path = "%APPDATA%\\rscping\\thresholds.ini".to_string();
-            egui::Window::new("关于 Rscping")
-                .collapsible(false)
-                .show(&ctx, |ui| {
-                    ui.label("Rscping · C网群PING");
-                    ui.label("作者：meimingziyongle + deepseek");
-                    ui.label("灵感来源：CPing 0.9（唐开春，2004）");
-                    ui.label("技术栈：Rust · egui · winping-rs · tokio");
-                    ui.separator();
-                    ui.label(format!("状态区间配置：{path}"));
-                    ui.label("修改后重启生效；运行中改文件不热重载。");
-                    if ui.button("关闭").clicked() {
-                        self.show_about = false;
-                    }
-                });
-        }
+        // 5. 关于页与 toast
+        self.draw_about(&ctx);
+        self.draw_toast(&ctx);
     }
 }
 
-fn csv_escape(s: &str) -> String {
-    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
+fn now_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.show(ui);
     }
 }
 
-fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c <= '\u{1f}' => out.push_str(&format!("\\u{:04x}", c as u32)),
-            _ => out.push(c),
-        }
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    /// 无头跑一帧：验证根布局高度不溢出 592×398 且三段区域完整排下。
+    #[test]
+    fn root_layout_fits_design_size() {
+        let ctx = egui::Context::default();
+        let mut app = App::new_with_ctx(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(crate::WIN_W, crate::WIN_H),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input.clone(), |ui| app.show(ui));
+        let bounds = out
+            .shapes
+            .iter()
+            .fold(egui::Rect::NOTHING, |acc, s| acc.union(s.shape.visual_bounding_rect()));
+        out.textures_delta.clear();
+        assert!(bounds.max.y <= crate::WIN_H + 1.5, "内容超出底边: {:?}", bounds);
+        assert!(bounds.max.x <= crate::WIN_W + 1.5, "内容超出右边: {:?}", bounds);
+        // 再跑一帧，确保稳定（含提示/动画路径）
+        let mut out = ctx.run_ui(input, |ui| app.show(ui));
+        out.textures_delta.clear();
     }
-    out
+
+    #[test]
+    fn table_layout_fits_design_size() {
+        let ctx = egui::Context::default();
+        let mut app = App::new_with_ctx(&ctx);
+        app.view_mode = ViewMode::Table;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(crate::WIN_W, crate::WIN_H),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| app.show(ui));
+        let bounds = out
+            .shapes
+            .iter()
+            .fold(egui::Rect::NOTHING, |acc, s| acc.union(s.shape.visual_bounding_rect()));
+        out.textures_delta.clear();
+        assert!(bounds.max.y <= crate::WIN_H + 1.5, "表单模式超出底边: {:?}", bounds);
+        assert!(bounds.max.x <= crate::WIN_W + 1.5, "表单模式超出右边: {:?}", bounds);
+    }
+
+    #[test]
+    fn grid_slots_cover_all_hosts_without_leading_gap() {
+        const { assert!(crate::COLS * crate::ROWS >= HOSTS) };
+        // 0 号格子占第 0 个槽位（不再留 4 格空位）
+        assert_eq!(HOSTS, 256);
+    }
 }

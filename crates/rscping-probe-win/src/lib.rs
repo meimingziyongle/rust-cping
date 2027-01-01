@@ -1,45 +1,60 @@
-#![cfg(windows)]
-
 //! Windows ICMP 探测后端。
-//! 平台特化依赖仅在本 crate 内使用；本 crate 自身不含 unsafe 代码。
 
 use rscping_core::{ProbeBackend, ProbeOutcome};
 use std::net::Ipv4Addr;
 use std::time::Duration;
-use thiserror::Error;
 use winping::{Buffer, Pinger};
 
-#[derive(Debug, Error)]
-pub enum WinPingError {
-    #[error("创建 ICMPv4 句柄失败（检查 ICMP 权限 / 系统策略）")]
-    NoV4Handle,
-}
+/// 请求 TTL。winping-rs 公开 API 不提供响应 TTL。
+pub const REQUEST_TTL: u8 = 64;
 
-/// 持有一个模板 `Pinger`。clone 共享底层 ICMP 句柄，而 ttl/df/timeout 按值复制，
-/// 因此每次探测可独立配置，无需互斥或重建句柄。
+/// 基于 IcmpSendEcho 的同步探测后端。
 pub struct WinPingBackend {
     pinger: Pinger,
 }
 
 impl WinPingBackend {
-    pub fn new() -> Result<Self, WinPingError> {
-        // new_v4 忽略 IPv6 句柄失败，仅要求 IPv4 可用。
-        Ok(Self { pinger: Pinger::new_v4().ok_or(WinPingError::NoV4Handle)? })
+    pub fn new() -> Result<Self, std::io::Error> {
+        let mut pinger = Pinger::new().map_err(|e| {
+            std::io::Error::other(format!("IcmpCreateFile 失败：{e:?}"))
+        })?;
+        pinger.set_ttl(REQUEST_TTL);
+        Ok(Self { pinger })
+    }
+
+    /// 返回当前请求 TTL，用于连续 Ping 的 TTL 列。
+    pub fn request_ttl(&self) -> u8 {
+        self.pinger.ttl()
     }
 }
 
 impl ProbeBackend for WinPingBackend {
     fn probe(&self, addr: Ipv4Addr, timeout: Duration) -> ProbeOutcome {
-        // as_millis 返回 u128，set_timeout 接受 u32。
-        let ms = u32::try_from(timeout.as_millis().min(30_000)).unwrap_or(30_000);
         let mut pinger = self.pinger.clone();
-        pinger.set_timeout(ms);       // 超时由操作系统保证
-        let mut buffer = Buffer::new(); // 每次发送使用独立的 Buffer
+        let timeout_ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+        let timeout_ms = timeout_ms.max(1);
+        pinger.set_timeout(timeout_ms);
 
+        let mut buffer = Buffer::new();
         match pinger.send4(addr, &mut buffer) {
-            Ok(ms) => ProbeOutcome::Alive { rtt: Duration::from_millis(ms as u64) },
-            Err(winping::Error::Timeout) => ProbeOutcome::Timeout,
-            Err(e) => ProbeOutcome::Error(e.to_string()),
+            Ok(ms) => ProbeOutcome::Alive {
+                rtt: Duration::from_millis(ms as u64),
+            },
+            Err(err) => {
+                let msg = err.to_string();
+                if msg.contains("timed out")
+                    || msg.contains("TimedOut")
+                    || msg.contains("11010")
+                {
+                    ProbeOutcome::Timeout
+                } else if msg.contains("unreachable") || msg.contains("11002") || msg.contains("11003") {
+                    ProbeOutcome::Unreachable
+                } else if msg.contains("denied") || msg.contains("permission") {
+                    ProbeOutcome::PermissionDenied
+                } else {
+                    ProbeOutcome::Error(msg)
+                }
+            }
         }
     }
 }

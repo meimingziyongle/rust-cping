@@ -1,25 +1,23 @@
 //! 连续 Ping 窗口状态与后台探测调度。
 
 mod draw;
+mod fx;
+mod manager;
+
+pub(crate) use manager::PingWindowManager;
 
 use crate::runtime;
-use eframe::egui;
+use fx::PingFx;
 use rscping_core::{ProbeBackend, ProbeOutcome, Tier, TierRules};
 use std::collections::VecDeque;
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::mpsc::{self, error::TryRecvError, Receiver};
-
-/// 连续 Ping 视口 ID。
-pub(crate) fn viewport_id() -> egui::ViewportId {
-    egui::ViewportId::from_hash_of("rscping-ping")
-}
+use tokio::sync::mpsc::{self, error::TryRecvError, UnboundedReceiver};
 
 const PING_WIN_W: f32 = 720.0;
 const PING_WIN_H: f32 = 480.0;
-const PING_EVENT_CAP: usize = 256;
 const MAX_RECORDS: usize = 2000;
 const LOG_ROWS: usize = 160;
 const BUCKETS: usize = 6;
@@ -32,9 +30,9 @@ const SPEEDS: [(u64, &str); 4] = [
     (1500, "慢 1.5s"),
 ];
 
-/// 探测超时随间隔联动，避免 200ms 档位等待 300ms 超时。
+/// 探测超时随间隔联动，但保底 300ms、上限 600ms，降低高延迟链路被误判“超时”的概率。
 fn timeout_for(interval_ms: u64) -> u64 {
-    interval_ms.saturating_sub(20).min(300).max(1)
+    interval_ms.saturating_sub(20).clamp(300, 600)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,12 +50,14 @@ struct PingRecord {
     kind: PingKind,
     rtt_ms: Option<u64>,
     ttl: Option<u8>,
+    born: Instant,
 }
 
 struct PingEvent {
     seq: u64,
     stamp: String,
     outcome: ProbeOutcome,
+    ttl: u8,
 }
 
 /// 连续 Ping 窗口状态。
@@ -72,7 +72,7 @@ pub(crate) struct PingWindow {
     stopped: bool,
     epoch: u64,
     cancel: Option<Arc<AtomicBool>>,
-    rx: Option<Receiver<(u64, PingEvent)>>,
+    rx: Option<UnboundedReceiver<(u64, PingEvent)>>,
 
     seq: u64,
     sent_total: u64,
@@ -85,7 +85,12 @@ pub(crate) struct PingWindow {
     sum_window: u64,
     min_window: u64,
     max_window: u64,
+    /// 上一个成功回包的 RTT，用于平滑抖动计算。
+    last_rtt: Option<u64>,
+    /// RFC3550 风格的平滑抖动（ms）。
+    jitter_ms: f64,
     notice: Option<String>,
+    fx: PingFx,
 }
 
 impl PingWindow {
@@ -111,7 +116,10 @@ impl PingWindow {
             sum_window: 0,
             min_window: u64::MAX,
             max_window: 0,
+            last_rtt: None,
+            jitter_ms: 0.0,
             notice: None,
+            fx: PingFx::new(),
         }
     }
 
@@ -145,6 +153,7 @@ impl PingWindow {
         self.open = false;
         self.running = false;
         self.stopped = true;
+        self.fx.kill();
     }
 
     pub(crate) fn set_speed(&mut self, ms: u64) {
@@ -152,6 +161,7 @@ impl PingWindow {
             return;
         }
         self.speed_ms = ms;
+        self.fx.kill();
         self.notice = Some(format!("间隔 {}ms · 超时 {}ms", ms, timeout_for(ms)));
         if self.running && !self.stopped {
             self.spawn_run();
@@ -164,6 +174,7 @@ impl PingWindow {
         self.rx = None;
         self.running = false;
         self.stopped = true;
+        self.fx.kill();
     }
 
     pub(crate) fn resume(&mut self) {
@@ -172,6 +183,7 @@ impl PingWindow {
 
     pub(crate) fn reset(&mut self) {
         self.cancel_run();
+        self.fx.kill();
         self.records.clear();
         self.bucket_counts = [0; BUCKETS];
         self.seq = 0;
@@ -182,6 +194,8 @@ impl PingWindow {
         self.sum_window = 0;
         self.min_window = u64::MAX;
         self.max_window = 0;
+        self.last_rtt = None;
+        self.jitter_ms = 0.0;
         self.notice = None;
         self.spawn_run();
     }
@@ -251,6 +265,7 @@ impl PingWindow {
         if disconnected {
             self.running = false;
             self.stopped = true;
+            self.fx.kill();
         } else {
             self.rx = Some(rx);
         }
@@ -280,6 +295,14 @@ impl PingWindow {
         }
     }
 
+    pub(crate) fn jitter_text(&self) -> String {
+        if self.recv_total < 2 {
+            "—".into()
+        } else {
+            format!("{:.1}", self.jitter_ms)
+        }
+    }
+
     pub(crate) fn loss_text(&self) -> String {
         if self.sent_total == 0 {
             "0.0%".into()
@@ -304,10 +327,12 @@ impl PingWindow {
 
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(Arc::clone(&cancel));
-        let (tx, rx) = mpsc::channel::<(u64, PingEvent)>(PING_EVENT_CAP);
+        // 无界通道：窗口失焦/不重绘时生产者也不会因背压阻塞，保证一直 ping。
+        let (tx, rx) = mpsc::unbounded_channel::<(u64, PingEvent)>();
         self.rx = Some(rx);
 
         let backend = Arc::clone(&self.backend);
+        let request_ttl = backend.request_ttl();
         let addr = self.addr;
         let interval_ms = self.speed_ms;
         let timeout_ms = timeout_for(interval_ms);
@@ -334,8 +359,9 @@ impl PingWindow {
                     seq,
                     stamp: now_stamp(),
                     outcome,
+                    ttl: request_ttl,
                 };
-                if tx.send((epoch, event)).await.is_err() {
+                if tx.send((epoch, event)).is_err() {
                     break;
                 }
                 seq = seq.wrapping_add(1);
@@ -350,6 +376,7 @@ impl PingWindow {
     }
 
     fn apply_event(&mut self, ev: PingEvent) {
+        let now = Instant::now();
         let kind = classify(&ev.outcome, &self.rules);
         let rtt_ms = match &ev.outcome {
             ProbeOutcome::Alive { rtt } => {
@@ -358,12 +385,23 @@ impl PingWindow {
             _ => None,
         };
 
+        if let Some(ms) = rtt_ms {
+            if let Some(prev) = self.last_rtt {
+                let diff = (ms as f64 - prev as f64).abs();
+                self.jitter_ms += (diff - self.jitter_ms) / 16.0;
+            }
+            self.last_rtt = Some(ms);
+        } else {
+            self.last_rtt = None;
+        }
+
         let rec = PingRecord {
             seq: ev.seq,
             stamp: ev.stamp,
             kind,
             rtt_ms,
-            ttl: None,
+            ttl: Some(ev.ttl),
+            born: now,
         };
 
         self.seq = ev.seq;
@@ -374,13 +412,14 @@ impl PingWindow {
             self.timeout_total = self.timeout_total.wrapping_add(1);
         }
 
-        if self.records.len() == MAX_RECORDS {
-            if let Some(old) = self.records.pop_front() {
-                self.subtract_window(&old);
-            }
+        if self.records.len() == MAX_RECORDS
+            && let Some(old) = self.records.pop_front()
+        {
+            self.subtract_window(&old);
         }
         self.add_window(&rec);
         self.records.push_back(rec);
+        self.fx.on_result(kind, ev.seq, now);
     }
 
     fn add_window(&mut self, rec: &PingRecord) {
@@ -463,4 +502,24 @@ fn now_stamp() -> String {
     let s = (ms % 60_000) / 1000;
     let milli = ms % 1000;
     format!("{:02}:{:02}:{:02}.{:03}", h, m, s, milli)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 不调用任何 UI 轮询的情况下，后台任务也应持续产生探测记录。
+    #[test]
+    fn background_run_continues_without_ui_polling() {
+        let backend = Arc::new(
+            rscping_probe_win::WinPingBackend::new().expect("winping 初始化失败"),
+        );
+        let mut w = PingWindow::new(Arc::clone(&backend));
+        w.open(Ipv4Addr::new(127, 0, 0, 1), TierRules::WIRED, backend);
+        std::thread::sleep(Duration::from_millis(1600));
+        w.poll_events();
+        assert!(w.sent_total >= 1, "后台任务应已产生至少一条记录");
+        assert!(!w.stopped && w.is_running());
+        w.close();
+    }
 }
