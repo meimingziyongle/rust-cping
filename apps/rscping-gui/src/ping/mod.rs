@@ -16,6 +16,27 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 
+/// 动画活动时钟：记录最近一次探测事件的时间，供后台重绘线程判断动画是否活跃。
+#[derive(Debug, Default)]
+pub(crate) struct Activity {
+    last_ms: AtomicU64,
+}
+
+impl Activity {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// 记录一次探测事件（动画重新进入活跃期）。
+    pub(crate) fn touch(&self) {
+        self.last_ms.store(now_millis() as u64, Ordering::Relaxed);
+    }
+
+    pub(crate) fn last_ms(&self) -> u64 {
+        self.last_ms.load(Ordering::Relaxed)
+    }
+}
+
 const PING_WIN_W: f32 = 720.0;
 const PING_WIN_H: f32 = 480.0;
 const MAX_RECORDS: usize = 2000;
@@ -75,8 +96,8 @@ pub(crate) struct PingWindow {
     /// 指向自身（管理器持有的共享状态）：后台采集任务据此直接写入探测结果，
     /// 不依赖 UI 帧/窗口是否被遮挡或最小化。
     shared: Weak<Mutex<PingWindow>>,
-    /// 最近一次探测事件时间（epoch ms），供后台唤醒线程判断动画活跃期。
-    activity: Arc<AtomicU64>,
+    /// 动画活动时钟：判断动画活跃期，并在命中时即时唤醒后台重绘线程。
+    activity: Arc<Activity>,
 
     seq: u64,
     sent_total: u64,
@@ -101,7 +122,7 @@ impl PingWindow {
     pub(crate) fn new(
         backend: Arc<rscping_probe_win::WinPingBackend>,
         shared: Weak<Mutex<PingWindow>>,
-        activity: Arc<AtomicU64>,
+        activity: Arc<Activity>,
     ) -> Self {
         Self {
             open: false,
@@ -301,8 +322,7 @@ impl PingWindow {
         self.epoch = self.epoch.wrapping_add(1);
         let epoch = self.epoch;
         // 新一轮启动即进入「动画活跃期」，让后台线程以较高频率推进界面。
-        self.activity
-            .store(now_millis() as u64, Ordering::Relaxed);
+        self.activity.touch();
 
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(Arc::clone(&cancel));
@@ -411,8 +431,7 @@ impl PingWindow {
         self.add_window(&rec);
         self.records.push_back(rec);
         self.fx.on_result(kind, ev.seq, now);
-        self.activity
-            .store(now_millis() as u64, Ordering::Relaxed);
+        self.activity.touch();
     }
 
     fn add_window(&mut self, rec: &PingRecord) {
@@ -511,7 +530,7 @@ mod tests {
             Mutex::new(PingWindow::new(
                 Arc::clone(&backend),
                 weak.clone(),
-                Arc::new(AtomicU64::new(0)),
+                Arc::new(Activity::new()),
             ))
         });
         {

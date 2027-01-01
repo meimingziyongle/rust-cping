@@ -239,29 +239,50 @@ impl App {
             let active = ping.active_flag();
             let activity = ping.activity_clock();
             std::thread::spawn(move || {
-                let mut tick: u64 = 0;
+                let mut last_ping_ms: u64 = 0;
+                let mut last_main_ms: u64 = 0;
+                // 被遮挡窗口只能用 PostMessage 补发 WM_PAINT（无法合并），按窗口节流记录上次补发时间。
+                #[cfg(windows)]
+                let mut last_posted: Vec<(isize, u64)> = Vec::new();
                 loop {
+                    // Windows 上 sleep 走高精度定时器（实测 12ms 约 12.6ms），
+                    // 而 park_timeout 会被 15.6ms 系统时钟量化，帧节奏会明显抖动。
+                    std::thread::sleep(Duration::from_millis(4));
                     if !active.load(Ordering::Relaxed) {
-                        std::thread::sleep(Duration::from_millis(200));
+                        std::thread::sleep(Duration::from_millis(100));
                         continue;
                     }
                     let now = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_millis() as u64;
-                    let idle = now.saturating_sub(activity.load(Ordering::Relaxed));
-                    // 探测事件后约 0.7 秒内按 ~25fps 推进动效；其余时间降到 ~6fps，
-                    // 避免常驻高帧率导致卡顿/掉帧。
-                    let interval = if idle < 820 { 40 } else { 150 };
-                    std::thread::sleep(Duration::from_millis(interval));
-                    if !active.load(Ordering::Relaxed) {
+                    let idle = now.saturating_sub(activity.last_ms());
+                    // 按压 + 晕染前段（约 0.3s）每 12ms 失效一次，配合系统 vsync 自动贴到 60fps；
+                    // 淡出阶段（到 0.9s）每 28ms 一次（约 30fps）；完全静止后不再重绘子窗口。
+                    let ping_due = if idle < 300 {
+                        now.saturating_sub(last_ping_ms) >= 12
+                    } else if idle < 900 {
+                        now.saturating_sub(last_ping_ms) >= 28
+                    } else {
+                        false
+                    };
+                    // 主窗口只需偶尔跑一帧维持子视口注册与 active 状态，固定 ≥250ms 一次。
+                    let main_due = now.saturating_sub(last_main_ms) >= 250;
+                    if !ping_due && !main_due {
                         continue;
                     }
-                    tick = tick.wrapping_add(1);
-                    // 统一用 WM_PAINT 补发驱动重绘：既保证被遮挡/靠后的窗口继续刷新，
-                    // 也避免与 egui 自身的 request_repaint 双通道叠加导致帧率翻倍。
+                    if ping_due {
+                        last_ping_ms = now;
+                    }
+                    if main_due {
+                        last_main_ms = now;
+                    }
+                    // 可见窗口失效（系统自动合并、并按 vsync 派发 WM_PAINT）；
+                    // 被遮挡/靠后的窗口系统不派发 WM_PAINT，则用 PostMessage 直接补发。
                     #[cfg(windows)]
-                    nudge_own_windows(tick);
+                    nudge_own_windows(now, ping_due, main_due, &mut last_posted);
+                    #[cfg(not(windows))]
+                    let _ = (ping_due, main_due);
                 }
             });
         }
@@ -818,34 +839,89 @@ impl eframe::App for App {
 /// 界面就会停住不动。这里直接投递 WM_PAINT，让窗口照常走
 /// RedrawRequested → 完整 UI pass 的路径，后台也能持续刷新。
 #[cfg(windows)]
-fn nudge_own_windows(tick: u64) {
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, TRUE};
+fn nudge_own_windows(now_ms: u64, ping_due: bool, main_due: bool, last_posted: &mut Vec<(isize, u64)>) {
+    use std::sync::Mutex;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT, TRUE};
+    use windows_sys::Win32::Graphics::Gdi::{RDW_INVALIDATE, RedrawWindow};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
-        WM_PAINT,
+        EnumWindows, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible, PostMessageW, WM_PAINT, WindowFromPoint,
     };
 
-    unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> i32 {
-        let tick = lparam as u64;
+    /// 本进程顶层窗口列表缓存：`(hwnd, 是否连续 Ping 子窗口)`，每 500ms 重新枚举一次。
+    /// 避免每帧 EnumWindows + GetWindowTextW 的开销。
+    type WinList = Vec<(isize, bool)>;
+    static CACHE: Mutex<Option<(u64, WinList)>> = Mutex::new(None);
+
+    unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let list = unsafe { &mut *(lparam as *mut Vec<(isize, bool)>) };
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-        if pid != std::process::id() || unsafe { IsWindowVisible(hwnd) } != TRUE {
+        if pid != std::process::id() {
             return TRUE;
         }
         let mut buf = [0u16; 64];
         let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
         let n = n.clamp(0, buf.len() as i32) as usize;
-        let title = String::from_utf16_lossy(&buf[..n]);
-        // 连续 Ping 子窗口每个 tick 都补发；主窗口每 4 个 tick 一次即可
-        // （manager.show 只需偶尔跑一帧来维持子视口注册与 active 状态）。
-        if title.contains("连续 Ping") || tick.is_multiple_of(6) {
-            unsafe { PostMessageW(hwnd, WM_PAINT, 0, 0) };
-        }
+        let is_ping = String::from_utf16_lossy(&buf[..n]).contains("连续 Ping");
+        list.push((hwnd as isize, is_ping));
         TRUE
     }
 
-    unsafe {
-        EnumWindows(Some(visit), tick as isize);
+    /// 窗口中心点是否被其它窗口压住。
+    unsafe fn is_occluded(hwnd: HWND) -> bool {
+        let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if unsafe { GetWindowRect(hwnd, &mut rc) } == 0 {
+            return false;
+        }
+        let pt = POINT { x: (rc.left + rc.right) / 2, y: (rc.top + rc.bottom) / 2 };
+        let top = unsafe { WindowFromPoint(pt) };
+        top != hwnd
+    }
+
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let stale = match guard.as_ref() {
+        Some((at, _)) => now_ms.saturating_sub(*at) >= 500,
+        None => true,
+    };
+    if stale {
+        let mut list: Vec<(isize, bool)> = Vec::new();
+        unsafe {
+            EnumWindows(Some(collect), &mut list as *mut Vec<(isize, bool)> as LPARAM);
+        }
+        *guard = Some((now_ms, list));
+    }
+    let Some((_, list)) = guard.as_ref() else {
+        return;
+    };
+
+    for &(h, is_ping) in list {
+        let hwnd = h as HWND;
+        let want = if is_ping { ping_due } else { main_due };
+        if !want {
+            continue;
+        }
+        if unsafe { IsWindowVisible(hwnd) } != TRUE || unsafe { IsIconic(hwnd) } != 0 {
+            continue;
+        }
+        if unsafe { is_occluded(hwnd) } {
+            // 靠后窗口：系统不会给它派发 WM_PAINT；直接补发，但节流到约 20fps，避免消息积压。
+            let last = last_posted
+                .iter()
+                .find(|(k, _)| *k == h)
+                .map(|(_, t)| *t)
+                .unwrap_or(0);
+            if now_ms.saturating_sub(last) >= 50 {
+                unsafe { PostMessageW(hwnd, WM_PAINT, 0, 0) };
+                match last_posted.iter_mut().find(|(k, _)| *k == h) {
+                    Some(slot) => slot.1 = now_ms,
+                    None => last_posted.push((h, now_ms)),
+                }
+            }
+        } else {
+            // 可见窗口：只标脏，由系统合并请求并按刷新率派发 WM_PAINT，帧节奏贴着 vsync 走。
+            unsafe { RedrawWindow(hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE) };
+        }
     }
 }
 
