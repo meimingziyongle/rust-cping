@@ -3,6 +3,8 @@
 [![CI](https://github.com/meimingziyongle/rust-cping/actions/workflows/ci.yml/badge.svg)](https://github.com/meimingziyongle/rust-cping/actions/workflows/ci.yml)
 [![Release](https://github.com/meimingziyongle/rust-cping/actions/workflows/release.yml/badge.svg)](https://github.com/meimingziyongle/rust-cping/actions/workflows/release.yml)
 
+**简体中文** | [English](#english)
+
 面向 Windows 的 C 段群 Ping 小工具：22×12 网格一次扫完整个 /24 网段，想盯着某台机器就开它的连续 Ping 窗口。
 
 ![主页群 Ping 扫描](docs/home-scan.gif)
@@ -56,8 +58,69 @@ wifi.medium = 60
 cargo build --release --workspace
 ```
 
-推送 `v*` 标签会触发 Release 工作流，自动构建并发布上面的三个文件。
-
 ## 许可
 
 Apache-2.0 或 MIT，任选其一。
+
+---
+
+## English
+
+[简体中文](#rscping) | **English**
+
+A subnet ping toolkit for Windows: a 22×12 grid sweeps an entire /24 in one click, and any host can be opened in its own continuous Ping window.
+
+![Home subnet scan](docs/home-scan.gif)
+![Continuous Ping](docs/ping-anim.gif)
+
+## Features
+
+- **Subnet Ping on the home screen**: one click scans all 254 addresses of a /24 on a 22×12 grid and tints each cell by latency tier (Fast / Medium / Slow / No response). Switch to the table view from the top-left corner, and double-click a cell to highlight it as Online / Offline / Abnormal.
+- **Service probing**: once the first subnet scan finishes, the Probe button to the right of the Grid / Table toggle turns from grey to active. Click it to make a second pass over live hosts for SSH, RDP, Telnet, HTTP and HTTPS; any host with a match gets a small teal dot in the bottom-right corner of its cell (fully inside the cell, with a quick pop-in), and the detected services are listed in the hover tooltip and the context menu.
+- **Continuous Ping hero**: the keycap shows each ping value in the middle (number plus a small `ms`, or “Timeout” on no reply), with the full IP below in a slightly larger font.
+- **Automatic mode selection**: on startup the subnet and test mode are picked from the primary network adapter — adapters whose name or description contains WLAN / Wi-Fi / Wireless / 802.11 / 无线 default to Wireless mode, everything else to Wired mode. You can switch manually at any time.
+- **Context menu**: copy the IP, open SSH / Remote Desktop / Telnet, open the web page, or start continuous Ping. Hovering a cell shows its IP and latency and enlarges the cell; the local machine gets a blue corner badge.
+- **Continuous Ping**: one independent window per host, and as many as you like. Four intervals (200 / 500 / 1000 / 1500 ms), live animation, four counters (sent / received / timeout / loss rate), MIN / AVG / MAX / JITTER and a log with TTL. After stopping, the summary shows a latency histogram, a latency trend chart, jitter, P50 / P95 / P99, success rate and longest streak.
+- **Export**: export CSV / JSON from the home screen to the `Downloads` folder (the file path is copied automatically), or from each Continuous Ping window to the current directory.
+- **Interface**: follows the Windows light / dark theme in real time; latency tier thresholds are configurable in `thresholds.ini`.
+
+## Download
+
+Get the latest version from [Releases](https://github.com/meimingziyongle/rust-cping/releases):
+
+| File | Description |
+| --- | --- |
+| `rscping-gui.exe` | GUI app, just double-click |
+| `rscping-cli.exe` | Command-line scanner |
+| `rscping-windows-x86_64.zip` | Both programs + README + LICENSE in one archive |
+
+## Command line
+
+```bash
+rscping-cli.exe 192.168.0 300 64
+```
+
+Arguments in order: first three octets of the subnet (required), timeout in milliseconds (100–3000, default 300), concurrency (1–128, default 64).
+
+## Custom latency thresholds
+
+Optional config at `%APPDATA%\rscping\thresholds.ini`; restart the app to apply:
+
+```ini
+wired.fast = 5
+wired.medium = 20
+wifi.fast = 20
+wifi.medium = 60
+```
+
+## Building from source
+
+Requires Windows and Rust 1.95 or newer:
+
+```bash
+cargo build --release --workspace
+```
+
+## License
+
+Apache-2.0 or MIT, at your option.
