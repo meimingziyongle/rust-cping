@@ -12,9 +12,9 @@ use rscping_core::{ProbeBackend, ProbeOutcome, Tier, TierRules};
 use std::collections::VecDeque;
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::mpsc::{self, error::TryRecvError, UnboundedReceiver};
+use tokio::sync::mpsc;
 
 const PING_WIN_W: f32 = 720.0;
 const PING_WIN_H: f32 = 480.0;
@@ -72,7 +72,9 @@ pub(crate) struct PingWindow {
     stopped: bool,
     epoch: u64,
     cancel: Option<Arc<AtomicBool>>,
-    rx: Option<UnboundedReceiver<(u64, PingEvent)>>,
+    /// 指向自身（管理器持有的共享状态）：后台采集任务据此直接写入探测结果，
+    /// 不依赖 UI 帧/窗口是否被遮挡或最小化。
+    shared: Weak<Mutex<PingWindow>>,
 
     seq: u64,
     sent_total: u64,
@@ -94,7 +96,10 @@ pub(crate) struct PingWindow {
 }
 
 impl PingWindow {
-    pub(crate) fn new(backend: Arc<rscping_probe_win::WinPingBackend>) -> Self {
+    pub(crate) fn new(
+        backend: Arc<rscping_probe_win::WinPingBackend>,
+        shared: Weak<Mutex<PingWindow>>,
+    ) -> Self {
         Self {
             open: false,
             addr: Ipv4Addr::new(192, 168, 0, 1),
@@ -105,7 +110,7 @@ impl PingWindow {
             stopped: true,
             epoch: 0,
             cancel: None,
-            rx: None,
+            shared,
             seq: 0,
             sent_total: 0,
             recv_total: 0,
@@ -149,7 +154,6 @@ impl PingWindow {
     pub(crate) fn close(&mut self) {
         self.cancel_run();
         self.epoch = self.epoch.wrapping_add(1);
-        self.rx = None;
         self.open = false;
         self.running = false;
         self.stopped = true;
@@ -171,7 +175,6 @@ impl PingWindow {
     pub(crate) fn stop(&mut self) {
         self.cancel_run();
         self.epoch = self.epoch.wrapping_add(1);
-        self.rx = None;
         self.running = false;
         self.stopped = true;
         self.fx.kill();
@@ -240,37 +243,6 @@ impl PingWindow {
         };
     }
 
-    pub(crate) fn poll_events(&mut self) {
-        let Some(mut rx) = self.rx.take() else {
-            return;
-        };
-        let current = self.epoch;
-        let mut disconnected = false;
-
-        loop {
-            match rx.try_recv() {
-                Ok((ep, ev)) => {
-                    if ep == current {
-                        self.apply_event(ev);
-                    }
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    disconnected = true;
-                    break;
-                }
-            }
-        }
-
-        if disconnected {
-            self.running = false;
-            self.stopped = true;
-            self.fx.kill();
-        } else {
-            self.rx = Some(rx);
-        }
-    }
-
     pub(crate) fn min_text(&self) -> String {
         if self.recv_window == 0 {
             "—".into()
@@ -327,9 +299,21 @@ impl PingWindow {
 
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(Arc::clone(&cancel));
-        // 无界通道：窗口失焦/不重绘时生产者也不会因背压阻塞，保证一直 ping。
-        let (tx, rx) = mpsc::unbounded_channel::<(u64, PingEvent)>();
-        self.rx = Some(rx);
+        // 无界通道：采集任务短暂等锁时，生产者也不会因背压阻塞，保证一直 ping。
+        let (tx, mut rx) = mpsc::unbounded_channel::<(u64, PingEvent)>();
+
+        // 后台采集任务：探测结果一到达就直接写入共享状态，不依赖 UI 帧。
+        // 即使窗口被遮挡、最小化或整体在后台，统计与记录也持续推进。
+        if let Some(shared) = self.shared.upgrade() {
+            runtime().spawn(async move {
+                while let Some((ep, ev)) = rx.recv().await {
+                    let mut p = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    if p.epoch == ep {
+                        p.apply_event(ev);
+                    }
+                }
+            });
+        }
 
         let backend = Arc::clone(&self.backend);
         let request_ttl = backend.request_ttl();
@@ -508,17 +492,23 @@ fn now_stamp() -> String {
 mod tests {
     use super::*;
 
-    /// 不调用任何 UI 轮询的情况下，后台任务也应持续产生探测记录。
+    /// 不触发任何 UI 帧/轮询的情况下，后台任务也应持续推进并写入共享状态。
     #[test]
     fn background_run_continues_without_ui_polling() {
         let backend = Arc::new(
             rscping_probe_win::WinPingBackend::new().expect("winping 初始化失败"),
         );
-        let mut w = PingWindow::new(Arc::clone(&backend));
-        w.open(Ipv4Addr::new(127, 0, 0, 1), TierRules::WIRED, backend);
+        let state = Arc::new_cyclic(|weak| {
+            Mutex::new(PingWindow::new(Arc::clone(&backend), weak.clone()))
+        });
+        {
+            let mut w = state.lock().unwrap_or_else(|e| e.into_inner());
+            w.open(Ipv4Addr::new(127, 0, 0, 1), TierRules::WIRED, backend);
+        }
+        // 期间完全不碰 UI，也不做任何「轮询」。
         std::thread::sleep(Duration::from_millis(1600));
-        w.poll_events();
-        assert!(w.sent_total >= 1, "后台任务应已产生至少一条记录");
+        let mut w = state.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(w.sent_total >= 1, "后台采集任务应已写入至少一条记录");
         assert!(!w.stopped && w.is_running());
         w.close();
     }

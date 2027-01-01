@@ -279,17 +279,10 @@ impl App {
                     );
                     ui.add_space(6.0);
 
-                    // 三段 IP 输入（Windows 控制面板式交互）：独立底框，与超时/并发区分
-                    // 总宽 = 24*3 + 4*2 + 2*2(margin) + 1*2(stroke) = 86，与右侧「超时」「并发」两框跨度一致。
-                    egui::Frame::new()
-                        .fill(theme::c_win())
-                        .stroke(Stroke::new(1.0, theme::c_widget_border()))
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(2, 2))
-                        .show(ui, |ui| {
-                            self.draw_ip_input(ui);
-                        });
-                    ui.add_space(4.0);
+                    // 三段 IP 输入（Windows 控制面板式交互）：每段都是与「超时 / 并发」同款的独立小框，
+                    // 总宽 = 22*3 + 4*2 = 74。
+                    self.draw_ip_input(ui);
+                    ui.add_space(6.0);
 
                     // 网卡设备选择（芯片 logo 居中，点击展开下拉列表）
                     let nics = self.nics.to_vec();
@@ -476,15 +469,21 @@ impl App {
         for i in 0..3 {
             let r = seg_rect(i);
             let focused = self.seg_focus == Some(i);
-            if focused {
-                painter.rect_filled(r, 3.0, theme::c_input());
-                painter.rect_stroke(
-                    r,
-                    3.0,
-                    Stroke::new(1.0, theme::c_wire()),
-                    egui::StrokeKind::Inside,
-                );
-            }
+            // 与「超时 / 并发」数值框同款的小圆角框：浅灰蓝填充 + 1px 描边，聚焦时描边变蓝。
+            painter.rect_filled(r, 4.0, theme::c_input());
+            painter.rect_stroke(
+                r,
+                4.0,
+                Stroke::new(
+                    1.0,
+                    if focused {
+                        theme::c_wire()
+                    } else {
+                        theme::c_widget_border()
+                    },
+                ),
+                egui::StrokeKind::Inside,
+            );
             let text = self.segs[i].clone();
             let font = FontId::monospace(11.0);
             let galley = painter.layout_no_wrap(text.clone(), font.clone(), theme::c_text());

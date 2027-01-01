@@ -240,13 +240,16 @@ impl App {
             let active = ping.active_flag();
             let viewports = ping.viewport_list();
             std::thread::spawn(move || loop {
-                std::thread::sleep(Duration::from_millis(80));
+                std::thread::sleep(Duration::from_millis(40));
                 if active.load(Ordering::Relaxed) {
                     bg_ctx.request_repaint();
                     let ids = viewports.lock().map(|v| v.clone()).unwrap_or_default();
                     for id in ids {
                         bg_ctx.request_repaint_of(id);
                     }
+                    // 被遮挡/靠后的窗口收不到系统 WM_PAINT，这里统一补发，保证后台也持续刷新。
+                    #[cfg(windows)]
+                    nudge_own_windows();
                 }
             });
         }
@@ -793,6 +796,33 @@ fn now_millis() -> u128 {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
+    }
+}
+
+/// 给本进程所有可见顶层窗口直接补发一条 WM_PAINT。
+///
+/// Windows 不会给被其它窗口遮挡（即「靠后」）的窗口派发系统 WM_PAINT，
+/// egui 的 request_repaint 在这种状态下也可能不再产生新帧，连续 Ping 的
+/// 界面就会停住不动。这里直接投递 WM_PAINT，让窗口照常走
+/// RedrawRequested → 完整 UI pass 的路径，后台也能持续刷新。
+#[cfg(windows)]
+fn nudge_own_windows() {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, TRUE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_PAINT,
+    };
+
+    unsafe extern "system" fn visit(hwnd: HWND, _lparam: LPARAM) -> i32 {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid == std::process::id() && unsafe { IsWindowVisible(hwnd) } == TRUE {
+            unsafe { PostMessageW(hwnd, WM_PAINT, 0, 0) };
+        }
+        TRUE
+    }
+
+    unsafe {
+        EnumWindows(Some(visit), 0);
     }
 }
 

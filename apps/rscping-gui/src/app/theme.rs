@@ -702,10 +702,9 @@ pub(super) fn draw_mode_icon(ui: &mut egui::Ui, wired: bool, on: bool, tip: &str
 /// 整组图形在 `rect`（网卡按钮）内水平居中，由调用方在按钮绘制完成后叠加。
 pub(super) fn draw_nic_icon(ui: &egui::Ui, rect: Rect, col: Color32) {
     let painter = ui.painter();
-    // 整组宽度：左引脚 2 + 芯片 10 + 芯片右缘到箭头尖端 7.4 = 19.4
-    const GROUP_W: f32 = 19.4;
-    let chip = Rect::from_min_size(
-        Pos2::new(rect.center().x - GROUP_W * 0.5 + 2.0, rect.center().y - 4.0),
+    // 芯片（含左引脚 2、上引脚 1.8）整体在按钮内居中：芯片中心补偿 (+1.0, +0.9)。
+    let chip = Rect::from_center_size(
+        rect.center() + Vec2::new(1.0, 0.9),
         Vec2::new(10.0, 8.0),
     );
 
@@ -730,8 +729,16 @@ pub(super) fn draw_nic_icon(ui: &egui::Ui, rect: Rect, col: Color32) {
         );
     }
     painter.circle_filled(Pos2::new(chip.max.x - 2.2, chip.center().y), 1.0, c_fast());
-    let ax = chip.max.x + 5.4;
-    let ay = chip.center().y - 1.0;
-    painter.line_segment([Pos2::new(ax - 2.0, ay), Pos2::new(ax, ay + 2.0)], Stroke::new(1.1, col));
-    painter.line_segment([Pos2::new(ax + 2.0, ay), Pos2::new(ax, ay + 2.0)], Stroke::new(1.1, col));
+
+    // 下拉箭头：缩小后放在按钮右下角，避免与芯片挤在一起。
+    let ax = rect.max.x - 5.5;
+    let ay = rect.max.y - 5.0;
+    painter.line_segment(
+        [Pos2::new(ax - 2.0, ay), Pos2::new(ax, ay + 1.8)],
+        Stroke::new(1.0, col),
+    );
+    painter.line_segment(
+        [Pos2::new(ax + 2.0, ay), Pos2::new(ax, ay + 1.8)],
+        Stroke::new(1.0, col),
+    );
 }

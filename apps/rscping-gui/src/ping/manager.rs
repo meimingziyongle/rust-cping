@@ -49,7 +49,11 @@ impl PingWindowManager {
         self.next_seed = self.next_seed.wrapping_add(1);
         let id = egui::ViewportId::from_hash_of(("rscping-ping", seed));
         let title = format!("Rscping · 连续 Ping {addr}");
-        let state = Arc::new(Mutex::new(PingWindow::new(Arc::clone(&self.backend))));
+        let backend = Arc::clone(&self.backend);
+        // 共享状态：后台采集任务通过 Weak 回写探测结果，UI 只读取。
+        let state = Arc::new_cyclic(|weak| {
+            Mutex::new(PingWindow::new(Arc::clone(&backend), weak.clone()))
+        });
         {
             let mut p = state.lock().unwrap_or_else(|e| e.into_inner());
             p.open(addr, rules, Arc::clone(&self.backend));
@@ -66,10 +70,8 @@ impl PingWindowManager {
         let mut any_running = false;
         let mut ids = Vec::with_capacity(self.windows.len());
         for w in &self.windows {
-            // 在主页每帧统一收取事件：即使子窗口失焦/未重绘，也不会积压或漏收。
             let (running, open) = {
-                let mut p = w.state.lock().unwrap_or_else(|e| e.into_inner());
-                p.poll_events();
+                let p = w.state.lock().unwrap_or_else(|e| e.into_inner());
                 (p.is_running(), p.is_open())
             };
             if !open {
@@ -96,7 +98,6 @@ impl PingWindowManager {
                         p.close();
                         return;
                     }
-                    p.poll_events();
                     p.draw(ui);
                 },
             );
