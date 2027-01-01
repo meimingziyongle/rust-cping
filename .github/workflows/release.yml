@@ -31,6 +31,21 @@ jobs:
         run: |
           Compress-Archive -Path target/release/rscping-gui.exe,target/release/rscping-cli.exe,README.md,LICENSE-MIT,LICENSE-APACHE -DestinationPath rscping-windows-x86_64.zip
 
+      - name: Extract release notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $md = Get-Content CHANGELOG.md -Raw -Encoding utf8
+          $pattern = "(?ms)^##\s+" + [regex]::Escape($tag) + "\s*\r?\n(.*?)(?=^##\s+|\z)"
+          $m = [regex]::Match($md, $pattern)
+          if (-not $m.Success) {
+            throw "CHANGELOG.md 中找不到版本 $tag 的段落"
+          }
+          $notes = $m.Groups[1].Value.Trim() + "`n"
+          Set-Content -Path release-notes.md -Value $notes -Encoding utf8
+          Write-Host "----- release notes -----"
+          Get-Content release-notes.md -Encoding utf8
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -38,6 +53,6 @@ jobs:
             rscping-windows-x86_64.zip
             target/release/rscping-gui.exe
             target/release/rscping-cli.exe
-          generate_release_notes: true
+          body_path: release-notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
