@@ -169,10 +169,6 @@ impl PingWindow {
                 self.draw_live(ui, content_h, now);
             }
         });
-
-        if self.running {
-            ui.ctx().request_repaint();
-        }
     }
 
     fn draw_header(&mut self, ui: &mut egui::Ui) {
@@ -241,7 +237,7 @@ impl PingWindow {
     fn draw_live(&mut self, ui: &mut egui::Ui, content_h: f32, now: Instant) {
         let ip = self.addr.to_string();
         let octet = self.addr.octets()[3].to_string();
-        let rows: Vec<PingRecord> = self.records.iter().rev().take(LOG_ROWS).cloned().collect();
+        let rows: Vec<&PingRecord> = self.records.iter().rev().take(LOG_ROWS).collect();
 
         ui.horizontal(|ui| {
             ui.set_min_height(content_h);
@@ -269,7 +265,7 @@ impl PingWindow {
         &self,
         ui: &mut egui::Ui,
         rect: Rect,
-        rows: &[PingRecord],
+        rows: &[&PingRecord],
         ip: &str,
         octet: &str,
         now: Instant,
@@ -423,7 +419,7 @@ impl PingWindow {
         }
     }
 
-    fn draw_log(&self, ui: &mut egui::Ui, rows: &[PingRecord], now: Instant) -> Vec<(u64, Pos2)> {
+    fn draw_log(&self, ui: &mut egui::Ui, rows: &[&PingRecord], now: Instant) -> Vec<(u64, Pos2)> {
         let mut row_centers = Vec::new();
         ui.vertical(|ui| {
             let width = ui.available_width();

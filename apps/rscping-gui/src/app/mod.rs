@@ -236,20 +236,32 @@ impl App {
         let ping = PingWindowManager::new(Arc::clone(&backend));
         // 后台唤醒线程：窗口失焦/被遮挡时仍按固定频率唤醒重绘，保证连续 Ping 界面持续刷新。
         {
-            let bg_ctx = ctx.clone();
             let active = ping.active_flag();
-            let viewports = ping.viewport_list();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(Duration::from_millis(40));
-                if active.load(Ordering::Relaxed) {
-                    bg_ctx.request_repaint();
-                    let ids = viewports.lock().map(|v| v.clone()).unwrap_or_default();
-                    for id in ids {
-                        bg_ctx.request_repaint_of(id);
+            let activity = ping.activity_clock();
+            std::thread::spawn(move || {
+                let mut tick: u64 = 0;
+                loop {
+                    if !active.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(200));
+                        continue;
                     }
-                    // 被遮挡/靠后的窗口收不到系统 WM_PAINT，这里统一补发，保证后台也持续刷新。
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64;
+                    let idle = now.saturating_sub(activity.load(Ordering::Relaxed));
+                    // 探测事件后约 0.7 秒内按 ~25fps 推进动效；其余时间降到 ~6fps，
+                    // 避免常驻高帧率导致卡顿/掉帧。
+                    let interval = if idle < 700 { 40 } else { 150 };
+                    std::thread::sleep(Duration::from_millis(interval));
+                    if !active.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    tick = tick.wrapping_add(1);
+                    // 统一用 WM_PAINT 补发驱动重绘：既保证被遮挡/靠后的窗口继续刷新，
+                    // 也避免与 egui 自身的 request_repaint 双通道叠加导致帧率翻倍。
                     #[cfg(windows)]
-                    nudge_own_windows();
+                    nudge_own_windows(tick);
                 }
             });
         }
@@ -806,23 +818,34 @@ impl eframe::App for App {
 /// 界面就会停住不动。这里直接投递 WM_PAINT，让窗口照常走
 /// RedrawRequested → 完整 UI pass 的路径，后台也能持续刷新。
 #[cfg(windows)]
-fn nudge_own_windows() {
+fn nudge_own_windows(tick: u64) {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, TRUE};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_PAINT,
+        EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
+        WM_PAINT,
     };
 
-    unsafe extern "system" fn visit(hwnd: HWND, _lparam: LPARAM) -> i32 {
+    unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let tick = lparam as u64;
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-        if pid == std::process::id() && unsafe { IsWindowVisible(hwnd) } == TRUE {
+        if pid != std::process::id() || unsafe { IsWindowVisible(hwnd) } != TRUE {
+            return TRUE;
+        }
+        let mut buf = [0u16; 64];
+        let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+        let n = n.clamp(0, buf.len() as i32) as usize;
+        let title = String::from_utf16_lossy(&buf[..n]);
+        // 连续 Ping 子窗口每个 tick 都补发；主窗口每 4 个 tick 一次即可
+        // （manager.show 只需偶尔跑一帧来维持子视口注册与 active 状态）。
+        if title.contains("连续 Ping") || tick.is_multiple_of(6) {
             unsafe { PostMessageW(hwnd, WM_PAINT, 0, 0) };
         }
         TRUE
     }
 
     unsafe {
-        EnumWindows(Some(visit), 0);
+        EnumWindows(Some(visit), tick as isize);
     }
 }
 

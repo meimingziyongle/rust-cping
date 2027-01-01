@@ -11,7 +11,7 @@ use fx::PingFx;
 use rscping_core::{ProbeBackend, ProbeOutcome, Tier, TierRules};
 use std::collections::VecDeque;
 use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
@@ -75,6 +75,8 @@ pub(crate) struct PingWindow {
     /// 指向自身（管理器持有的共享状态）：后台采集任务据此直接写入探测结果，
     /// 不依赖 UI 帧/窗口是否被遮挡或最小化。
     shared: Weak<Mutex<PingWindow>>,
+    /// 最近一次探测事件时间（epoch ms），供后台唤醒线程判断动画活跃期。
+    activity: Arc<AtomicU64>,
 
     seq: u64,
     sent_total: u64,
@@ -99,6 +101,7 @@ impl PingWindow {
     pub(crate) fn new(
         backend: Arc<rscping_probe_win::WinPingBackend>,
         shared: Weak<Mutex<PingWindow>>,
+        activity: Arc<AtomicU64>,
     ) -> Self {
         Self {
             open: false,
@@ -111,6 +114,7 @@ impl PingWindow {
             epoch: 0,
             cancel: None,
             shared,
+            activity,
             seq: 0,
             sent_total: 0,
             recv_total: 0,
@@ -296,6 +300,9 @@ impl PingWindow {
         self.cancel_run();
         self.epoch = self.epoch.wrapping_add(1);
         let epoch = self.epoch;
+        // 新一轮启动即进入「动画活跃期」，让后台线程以较高频率推进界面。
+        self.activity
+            .store(now_millis() as u64, Ordering::Relaxed);
 
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(Arc::clone(&cancel));
@@ -404,6 +411,8 @@ impl PingWindow {
         self.add_window(&rec);
         self.records.push_back(rec);
         self.fx.on_result(kind, ev.seq, now);
+        self.activity
+            .store(now_millis() as u64, Ordering::Relaxed);
     }
 
     fn add_window(&mut self, rec: &PingRecord) {
@@ -499,7 +508,11 @@ mod tests {
             rscping_probe_win::WinPingBackend::new().expect("winping 初始化失败"),
         );
         let state = Arc::new_cyclic(|weak| {
-            Mutex::new(PingWindow::new(Arc::clone(&backend), weak.clone()))
+            Mutex::new(PingWindow::new(
+                Arc::clone(&backend),
+                weak.clone(),
+                Arc::new(AtomicU64::new(0)),
+            ))
         });
         {
             let mut w = state.lock().unwrap_or_else(|e| e.into_inner());
