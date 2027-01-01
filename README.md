@@ -43,7 +43,7 @@ CI 在 Windows runner 上执行：
 
 ```text
 cargo check --workspace
-cargo test -p rscping-core
+cargo test --workspace
 cargo build --release --workspace
 ```
 

@@ -36,8 +36,8 @@ jobs:
       - name: Check workspace
         run: cargo check --workspace
 
-      - name: Test core
-        run: cargo test -p rscping-core
+      - name: Test workspace
+        run: cargo test --workspace
 
       - name: Build release
         run: cargo build --release --workspace
