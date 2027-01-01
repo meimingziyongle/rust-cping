@@ -1,10 +1,12 @@
 //! 连续 Ping 窗口绘制。
 
-use super::fx::{PingFx, AMBIENT_MS, FLY_MS, HIT_MS, RING_MS, ROW_MS};
+use super::fx::{
+    ease_out_cubic, press_curve, PingFx, AMBIENT_MS, FLY_MS, HIT_MS, RING_MS, ROW_MS,
+};
 use super::{PingKind, PingRecord, PingWindow, LOG_ROWS, SPEEDS};
 use crate::app::theme;
 use eframe::egui;
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Vec2};
 use std::time::Instant;
 
 const BUCKET_LABELS: [&str; 6] = ["<20", "20-50", "50-100", "100-150", "150+", "超时"];
@@ -27,27 +29,159 @@ fn kind_color(kind: PingKind) -> Color32 {
     }
 }
 
-fn kind_bg(kind: PingKind) -> Color32 {
-    match kind {
-        PingKind::Fast => theme::c_fast(),
-        PingKind::Medium => theme::c_med(),
-        PingKind::Slow => theme::c_slow(),
-        PingKind::Timeout => theme::c_nore(),
+// 连帽风 hero 尺寸：底座 192、顶帽 144（与对比页 280 宽画布下的 112/84 等比缩放）。
+const KEY_BASE_HALF: f32 = 96.0;
+const KEY_CAP_HALF: f32 = 72.0;
+const KEY_BASE_R: f32 = 42.0;
+const KEY_CAP_R: f32 = 30.0;
+const KEY_PRESS_DY: f32 = 6.0;
+
+/// 花瓣彩点的糖果色（粉 / 紫 / 绿 / 黄 / 蓝 / 橙），昼夜主题通用。
+const CONFETTI: [Color32; 6] = [
+    Color32::from_rgb(247, 168, 196),
+    Color32::from_rgb(183, 156, 243),
+    Color32::from_rgb(168, 230, 184),
+    Color32::from_rgb(245, 226, 122),
+    Color32::from_rgb(156, 200, 247),
+    Color32::from_rgb(255, 190, 150),
+];
+
+/// 立体双层键帽：底座（大圆角 + 柔和投影）+ 顶帽（上亮下暗、随按压缩放下沉）。
+fn draw_keycap(painter: &egui::Painter, center: Pos2, press: f32, active: bool) {
+    use egui::epaint::Shadow;
+
+    let p = press.clamp(0.0, 1.0);
+    let base = Rect::from_center_size(center, Vec2::splat(KEY_BASE_HALF * 2.0));
+    painter.add(
+        Shadow {
+            offset: [0, 9],
+            blur: 24,
+            spread: 0,
+            color: theme::c_key_shadow(),
+        }
+        .as_shape(base, KEY_BASE_R),
+    );
+    painter.rect_filled(base, KEY_BASE_R, theme::c_key_base());
+
+    let half = KEY_CAP_HALF * (1.0 - 0.10 * p);
+    let radius = KEY_CAP_R * (1.0 - 0.10 * p);
+    let cap_center = Pos2::new(center.x, center.y + KEY_PRESS_DY * p);
+    let cap = Rect::from_center_size(cap_center, Vec2::splat(half * 2.0));
+    painter.add(
+        Shadow {
+            offset: [0, (4.0 - 2.0 * p).round() as i8],
+            blur: (12.0 - 5.0 * p).round() as u8,
+            spread: 0,
+            color: theme::c_key_shadow2(),
+        }
+        .as_shape(cap, radius),
+    );
+
+    let lo = if active { theme::c_key_lo() } else { theme::c_idle_bg() };
+    painter.rect_filled(cap, radius, lo);
+    if !active {
+        return;
+    }
+    // 顶亮底暗：用足够密的横向条带逐层叠加亮色，近似平滑的纵向渐变（单层 alpha 很小，看不出台阶）。
+    const BANDS: usize = 20;
+    let [hr, hg, hb, _] = theme::c_key_hi().to_array();
+    // 顶边累计覆盖约 85% 的亮面：1-(1-a)^N = 0.85。
+    let a = ((1.0 - 0.85_f32.powf(1.0 / BANDS as f32)) * 255.0).round() as u8;
+    let tint = Color32::from_rgba_unmultiplied(hr, hg, hb, a);
+    let r = radius.round() as u8;
+    for j in 0..BANDS {
+        let frac = 1.0 - j as f32 / BANDS as f32;
+        let band = Rect::from_min_size(cap.min, Vec2::new(cap.width(), cap.height() * frac));
+        let cr = if j == 0 {
+            CornerRadius::same(r)
+        } else {
+            CornerRadius { nw: r, ne: r, sw: 0, se: 0 }
+        };
+        painter.rect_filled(band, cr, tint);
     }
 }
 
-fn kind_fg(kind: PingKind) -> Color32 {
-    match kind {
-        PingKind::Fast => theme::c_fast_fg(),
-        PingKind::Medium => theme::c_med_fg(),
-        PingKind::Slow => theme::c_slow_fg(),
-        PingKind::Timeout => theme::c_nore_fg(),
+/// 柔光晕染：命中时从键帽中心向外晕开一团状态色再缓慢退去，范围限制在顶帽圆角内。
+fn paint_tint(painter: &egui::Painter, center: Pos2, cap_half: f32, kind: PingKind, t: f32) {
+    let e = t.clamp(0.0, 1.0);
+    let peak = 0.62 * (1.0 - e);
+    if peak <= 0.012 {
+        return;
+    }
+    let col = match kind {
+        PingKind::Timeout => theme::c_dim(),
+        _ => kind_color(kind),
+    };
+    let [r, g, b, _] = col.to_array();
+    let radius = (28.0 + 44.0 * ease_out_cubic(e)).min(cap_half - 2.5);
+    // N 层同心圆叠出径向渐隐：中心累积到 peak，边缘仅一层，过渡柔和无硬边。
+    const LAYERS: usize = 24;
+    let layer = (1.0 - (1.0 - peak).powf(1.0 / LAYERS as f32)) * 255.0;
+    let fill = Color32::from_rgba_unmultiplied(r, g, b, layer.round() as u8);
+    for i in 0..LAYERS {
+        let rr = radius * (1.0 - i as f32 / LAYERS as f32);
+        if rr > 0.6 {
+            painter.circle_filled(center, rr, fill);
+        }
     }
 }
 
-fn glow(kind: PingKind, alpha: u8) -> Color32 {
-    let [r, g, b, _] = kind_color(kind).to_array();
-    Color32::from_rgba_unmultiplied(r, g, b, alpha)
+/// 花瓣彩点：命中瞬间从键帽四周迸出糖果色花瓣（旋转椭圆）/ 圆点 / 小圆环并消散。
+fn paint_confetti(painter: &egui::Painter, center: Pos2, t: f32) {
+    let e = t.clamp(0.0, 1.0);
+    let fade = 1.0 - e;
+    if fade <= 0.01 {
+        return;
+    }
+    let out = 58.0 + 46.0 * ease_out_cubic(e);
+    for i in 0..12usize {
+        let ang =
+            i as f32 * (std::f32::consts::TAU / 12.0) + if i % 2 == 1 { 0.22 } else { -0.1 };
+        let rad = out * (0.72 + 0.28 * (((i * 53) % 11) as f32 / 10.0));
+        let pos = Pos2::new(
+            center.x + ang.cos() * rad,
+            center.y + ang.sin() * rad * 0.86,
+        );
+        let [cr, cg, cb, _] = CONFETTI[i % CONFETTI.len()].to_array();
+        match i % 3 {
+            0 => {
+                // 花瓣：随飞散旋转的椭圆
+                let (rx, ry) = (6.4 * (0.55 + 0.45 * fade), 3.9);
+                let (sr, cs) = (ang + e * 1.2).sin_cos();
+                let mut pts = Vec::with_capacity(10);
+                for k in 0..10 {
+                    let a = k as f32 / 10.0 * std::f32::consts::TAU;
+                    let (ex, ey) = (rx * a.cos(), ry * a.sin());
+                    pts.push(Pos2::new(
+                        pos.x + ex * cs - ey * sr,
+                        pos.y + ex * sr + ey * cs,
+                    ));
+                }
+                painter.add(egui::Shape::convex_polygon(
+                    pts,
+                    Color32::from_rgba_unmultiplied(cr, cg, cb, (fade * 0.92 * 255.0) as u8),
+                    egui::Stroke::NONE,
+                ));
+            }
+            1 => {
+                painter.circle_filled(
+                    pos,
+                    3.6 * (0.7 + 0.3 * fade),
+                    Color32::from_rgba_unmultiplied(cr, cg, cb, (fade * 0.92 * 255.0) as u8),
+                );
+            }
+            _ => {
+                painter.add(egui::Shape::circle_stroke(
+                    pos,
+                    4.2,
+                    egui::Stroke::new(
+                        1.8,
+                        Color32::from_rgba_unmultiplied(cr, cg, cb, (fade * 0.85 * 255.0) as u8),
+                    ),
+                ));
+            }
+        }
+    }
 }
 
 fn painter_metric(painter: &egui::Painter, rect: Rect, label: &str, value: &str) {
@@ -281,66 +415,45 @@ impl PingWindow {
 
         let last = rows.first();
         let kind = last.map(|r| r.kind).unwrap_or(PingKind::Timeout);
+        let active = last.is_some();
 
-        // 动效一：带圆角的扩散环（无任何圆形动效）。
-        if let Some(t) = PingFx::t(self.fx.ring, now, RING_MS) {
-            let e = PingFx::ease(t);
-            let ring = Rect::from_center_size(stage_center, Vec2::splat(160.0) * (1.0 + 0.30 * e));
-            let alpha = (0.85 * (1.0 - e) * 255.0) as u8;
-            let [r, g, b, _] = kind_color(kind).to_array();
-            painter.rect_stroke(
-                ring,
-                24.0,
-                (2.0, Color32::from_rgba_unmultiplied(r, g, b, alpha)),
-                egui::StrokeKind::Outside,
-            );
-        }
+        // 键帽按压：命中后 90ms 压到底，随后弹性回弹（可轻微上弹）。
+        let raw_press = PingFx::t(self.fx.hit, now, HIT_MS)
+            .map(|t| press_curve(t * HIT_MS as f32))
+            .unwrap_or(0.0);
+        let push = raw_press.clamp(0.0, 1.0);
+        let cap_half = KEY_CAP_HALF * (1.0 - 0.10 * push);
+        let cap_center = Pos2::new(stage_center.x, stage_center.y + KEY_PRESS_DY * push);
 
-        // 动效二：圆角填充 + 轻微发光（呼吸由圆角底块承担）。
-        let scale = if let Some(t) = PingFx::t(self.fx.hit, now, HIT_MS) {
-            1.0 + 0.065 * ((t * std::f32::consts::PI).sin())
-        } else {
-            1.0
-        };
+        draw_keycap(painter, stage_center, raw_press, active);
         if let Some(t) = PingFx::t(self.fx.ambient, now, AMBIENT_MS) {
-            let e = PingFx::ease(t);
-            let alpha = (0.35 * (1.0 - e) * 255.0) as u8;
-            let halo = Rect::from_center_size(
-                stage_center,
-                Vec2::splat(178.0 * scale * (0.90 + 0.16 * e)),
-            );
-            painter.rect_filled(halo, 30.0, glow(kind, alpha));
+            paint_tint(painter, cap_center, cap_half, kind, t);
+        }
+        if let Some(t) = PingFx::t(self.fx.ring, now, RING_MS) {
+            paint_confetti(painter, stage_center, t);
         }
 
-        let big = Rect::from_center_size(stage_center, Vec2::splat(160.0) * scale);
-        let bg = if last.is_some() { kind_bg(kind) } else { theme::c_idle_bg() };
-        let fg = if last.is_some() { kind_fg(kind) } else { theme::c_dim() };
-
-        if last.is_some() && kind != PingKind::Timeout {
-            painter.rect_filled(
-                Rect::from_center_size(stage_center, Vec2::splat(178.0) * scale),
-                28.0,
-                glow(kind, 34),
-            );
-        }
-        painter.rect_filled(big, 22.0, bg);
+        let fg = match (active, kind) {
+            (true, PingKind::Timeout) | (false, _) => theme::c_dim(),
+            (true, _) => kind_color(kind),
+        };
         painter.text(
-            Pos2::new(stage_center.x, stage_center.y - 8.0),
+            Pos2::new(cap_center.x, cap_center.y - 8.0),
             Align2::CENTER_CENTER,
             octet,
-            FontId::monospace(64.0),
+            FontId::monospace(60.0),
             fg,
         );
         let [fr, fgc, fb, _] = fg.to_array();
         painter.text(
-            Pos2::new(stage_center.x, stage_center.y + 48.0),
+            Pos2::new(cap_center.x, cap_center.y + 44.0),
             Align2::CENTER_CENTER,
             ip,
             FontId::monospace(10.0),
             Color32::from_rgba_unmultiplied(fr, fgc, fb, 175),
         );
 
-        let stats_y = stage_center.y + 122.0;
+        let stats_y = stage_center.y + 128.0;
         let stats = [
             ("MIN", self.min_text()),
             ("AVG", self.avg_text()),

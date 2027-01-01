@@ -252,7 +252,7 @@ impl App {
                     let idle = now.saturating_sub(activity.load(Ordering::Relaxed));
                     // 探测事件后约 0.7 秒内按 ~25fps 推进动效；其余时间降到 ~6fps，
                     // 避免常驻高帧率导致卡顿/掉帧。
-                    let interval = if idle < 700 { 40 } else { 150 };
+                    let interval = if idle < 820 { 40 } else { 150 };
                     std::thread::sleep(Duration::from_millis(interval));
                     if !active.load(Ordering::Relaxed) {
                         continue;

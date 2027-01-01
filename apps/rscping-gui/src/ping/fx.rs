@@ -3,9 +3,9 @@
 use super::PingKind;
 use std::time::{Duration, Instant};
 
-pub(super) const HIT_MS: u64 = 480;
-pub(super) const RING_MS: u64 = 680;
-pub(super) const AMBIENT_MS: u64 = 720;
+pub(super) const HIT_MS: u64 = 720;      // 键帽按压回弹全程
+pub(super) const RING_MS: u64 = 900;     // 花瓣彩点飞散
+pub(super) const AMBIENT_MS: u64 = 850;  // 柔光晕染退去
 pub(super) const ROW_MS: u64 = 260;
 pub(super) const FLY_MS: u64 = 520;
 const FX_THROTTLE_MS: u64 = 90;
@@ -77,7 +77,7 @@ impl PingFx {
     }
 
     pub(super) fn prune(&mut self, now: Instant) {
-        let max_life = Duration::from_millis(AMBIENT_MS.max(FLY_MS));
+        let max_life = Duration::from_millis(AMBIENT_MS.max(FLY_MS).max(HIT_MS).max(RING_MS));
         self.flies
             .retain(|f| now.duration_since(f.born) < Duration::from_millis(FLY_MS));
         if self.hit.is_some_and(|t| now.duration_since(t) >= max_life) {
@@ -103,9 +103,38 @@ impl PingFx {
             None
         }
     }
+}
 
-    pub(super) fn ease(t: f32) -> f32 {
-        let t = t.clamp(0.0, 1.0);
-        1.0 - (1.0 - t) * (1.0 - t)
+/// 按键曲线：`ms < 90` 线性压到底（0→1），随后弹性回弹（衰减余弦，可略小于 0 表示上弹）。
+pub(super) fn press_curve(ms: f32) -> f32 {
+    if ms < 90.0 {
+        (ms.max(0.0) / 90.0).clamp(0.0, 1.0)
+    } else {
+        let s = (ms - 90.0) / 1000.0;
+        (-s * 6.5).exp() * (s * std::f32::consts::TAU * 2.2).cos()
+    }
+}
+
+/// 缓出三次：用于晕染范围与花瓣飞散距离。
+pub(super) fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn press_curve_hits_full_then_settles() {
+        assert_eq!(press_curve(0.0), 0.0);
+        assert!((press_curve(90.0) - 1.0).abs() < 0.05, "应压到底");
+        assert!(press_curve(150.0) < 1.0, "随后开始回弹");
+        // 回弹过程中允许轻微上弹（小于 0），但不发散
+        for ms in [120.0_f32, 200.0, 300.0, 450.0, 600.0, 720.0] {
+            let p = press_curve(ms);
+            assert!((-0.35..=1.0).contains(&p), "ms={ms} p={p}");
+        }
+        assert!(press_curve(720.0).abs() < 0.05, "全程结束时已基本静止");
     }
 }
