@@ -34,7 +34,10 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: rscping-windows-x86_64.zip
+          files: |
+            rscping-windows-x86_64.zip
+            target/release/rscping-gui.exe
+            target/release/rscping-cli.exe
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

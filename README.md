@@ -142,13 +142,13 @@ prefix      : 形如 192.168.0 的前三段
 
 ## 发布
 
-推送 `v*` 标签会触发 `.github/workflows/release.yml`，在 Windows runner 上构建 release 二进制，打包为：
+推送 `v*` 标签会触发 `.github/workflows/release.yml`，在 Windows runner 上构建 release 二进制，并创建 GitHub Release，附带以下产物：
 
 ```text
-rscping-windows-x86_64.zip
+rscping-gui.exe                 图形界面（可直接下载运行）
+rscping-cli.exe                 命令行扫描工具（可直接下载运行）
+rscping-windows-x86_64.zip      两个程序 + README.md + LICENSE 的完整压缩包
 ```
-
-并创建 GitHub Release。
 
 示例：
 
