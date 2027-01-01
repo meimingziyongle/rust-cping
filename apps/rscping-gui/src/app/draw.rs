@@ -280,23 +280,24 @@ impl App {
                     ui.add_space(6.0);
 
                     // 三段 IP 输入（Windows 控制面板式交互）：独立底框，与超时/并发区分
+                    // 总宽 = 24*3 + 4*2 + 2*2(margin) + 1*2(stroke) = 86，与右侧「超时」「并发」两框跨度一致。
                     egui::Frame::new()
                         .fill(theme::c_win())
                         .stroke(Stroke::new(1.0, theme::c_widget_border()))
                         .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(4, 2))
+                        .inner_margin(Margin::symmetric(2, 2))
                         .show(ui, |ui| {
                             self.draw_ip_input(ui);
                         });
                     ui.add_space(4.0);
 
-                    // 网卡设备选择（芯片 logo，点击展开下拉列表）
+                    // 网卡设备选择（芯片 logo 居中，点击展开下拉列表）
                     let nics = self.nics.to_vec();
-                    egui::ComboBox::from_id_salt("nic_selector")
+                    let nic_resp = egui::ComboBox::from_id_salt("nic_selector")
                         .width(38.0)
                         .height(260.0)
                         .selected_text("")
-                        .icon(theme::draw_nic_icon)
+                        .icon(|_, _, _, _| {})
                         .show_ui(ui, |ui| {
                             ui.set_min_width(190.0);
                             ui.label(
@@ -324,8 +325,13 @@ impl App {
                                 }
                             }
                         })
-                        .response
-                        .on_hover_text("本机网卡 / 更多");
+                        .response;
+                    theme::draw_nic_icon(
+                        ui,
+                        nic_resp.rect,
+                        ui.visuals().widgets.inactive.fg_stroke.color,
+                    );
+                    nic_resp.on_hover_text("本机网卡 / 更多");
                 });
             },
         );
@@ -393,8 +399,8 @@ impl App {
     }
 
     pub(super) fn draw_ip_input(&mut self, ui: &mut egui::Ui) {
-        let seg_w = 26.0_f32;
-        let gap = 8.0_f32;
+        let seg_w = 24.0_f32;
+        let gap = 4.0_f32;
         let h = 20.0_f32;
         let total = seg_w * 3.0 + gap * 2.0;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(total, h), Sense::hover());

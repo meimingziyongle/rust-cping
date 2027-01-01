@@ -698,12 +698,16 @@ pub(super) fn draw_mode_icon(ui: &mut egui::Ui, wired: bool, on: bool, tip: &str
     response
 }
 
-/// 顶栏网卡选择器图标：网卡芯片 + 左侧引脚 + LED + 下拉箭头（芯片与箭头留出间距）。
-pub(super) fn draw_nic_icon(ui: &egui::Ui, rect: Rect, visuals: &egui::style::WidgetVisuals, _open: bool) {
+/// 顶栏网卡选择器图标：网卡芯片 + 左侧引脚 + LED + 下拉箭头。
+/// 整组图形在 `rect`（网卡按钮）内水平居中，由调用方在按钮绘制完成后叠加。
+pub(super) fn draw_nic_icon(ui: &egui::Ui, rect: Rect, col: Color32) {
     let painter = ui.painter();
-    let col = visuals.fg_stroke.color;
-    let c = rect.center();
-    let chip = Rect::from_center_size(c + Vec2::new(-3.2, 0.0), Vec2::new(10.0, 8.0));
+    // 整组宽度：左引脚 2 + 芯片 10 + 芯片右缘到箭头尖端 7.4 = 19.4
+    const GROUP_W: f32 = 19.4;
+    let chip = Rect::from_min_size(
+        Pos2::new(rect.center().x - GROUP_W * 0.5 + 2.0, rect.center().y - 4.0),
+        Vec2::new(10.0, 8.0),
+    );
 
     painter.rect_filled(chip, 1.8, c_win());
     painter.rect_stroke(chip, 1.8, Stroke::new(1.0, col), egui::StrokeKind::Outside);
