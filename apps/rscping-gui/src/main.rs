@@ -44,6 +44,12 @@ fn main() -> eframe::Result<()> {
             .with_min_inner_size([WIN_W, WIN_H]),
         renderer: eframe::Renderer::Glow,
         centered: true,
+        // 关闭 swap 时的 vsync 等待：多开连续 Ping 窗口时每个窗口的交换都会各占一个刷新周期，
+        // 互相排队会把帧率摊薄（3 个窗口就只剩 ~20fps）。改由后台唤醒线程按窗口分级控帧。
+        glow_options: eframe::egui_glow::GlowConfiguration {
+            vsync: false,
+            ..Default::default()
+        },
         ..Default::default()
     };
     eframe::run_native(

@@ -6,7 +6,7 @@ pub(crate) mod theme;
 
 use crate::config::{self, ProbeMode, Thresholds};
 use crate::nic::{self, NicInfo};
-use crate::ping::PingWindowManager;
+use crate::ping::{Activity, PingWindowManager};
 use crate::{EVENT_CAP, HOSTS, runtime};
 use eframe::egui;
 use egui::Pos2;
@@ -214,17 +214,19 @@ impl App {
         theme::install_theme(ctx);
         let nics = nic::enumerate();
         let local_ips = nic::local_ipv4s();
-        // 默认使用正在使用的网段（默认路由网卡）；没有网卡时退回 192.168.0。
-        let active = nics
-            .iter()
-            .position(|n| n.is_default)
-            .or(if nics.is_empty() { None } else { Some(0) });
+        // 默认使用当前主要使用的网卡（默认路由所在网卡）；没有网卡时退回 192.168.0。
+        let active = nic::primary(&nics);
         let segs = match active {
-            Some(i) => {
-                let p = nics[i].prefix;
+            Some(n) => {
+                let p = n.prefix;
                 [p[0].to_string(), p[1].to_string(), p[2].to_string()]
             }
             None => ["192".to_string(), "168".to_string(), "0".to_string()],
+        };
+        // 按当前主要使用的网卡自动选择测试模式：WLAN / Wi-Fi 等无线网卡默认无线模式，否则有线。
+        let mode = match active {
+            Some(n) if n.is_wireless => ProbeMode::Wifi,
+            _ => ProbeMode::Wired,
         };
         let spec = TargetSpec::from_prefix(&segs.join(".")).expect("default prefix");
         let backend = Arc::new(
@@ -237,13 +239,10 @@ impl App {
         // 后台唤醒线程：窗口失焦/被遮挡时仍按固定频率唤醒重绘，保证连续 Ping 界面持续刷新。
         {
             let active = ping.active_flag();
-            let activity = ping.activity_clock();
+            let activities = ping.activity_list();
             std::thread::spawn(move || {
-                let mut last_ping_ms: u64 = 0;
-                let mut last_main_ms: u64 = 0;
-                // 被遮挡窗口只能用 PostMessage 补发 WM_PAINT（无法合并），按窗口节流记录上次补发时间。
                 #[cfg(windows)]
-                let mut last_posted: Vec<(isize, u64)> = Vec::new();
+                let mut sched = NudgeSched::default();
                 loop {
                     // Windows 上 sleep 走高精度定时器（实测 12ms 约 12.6ms），
                     // 而 park_timeout 会被 15.6ms 系统时钟量化，帧节奏会明显抖动。
@@ -256,33 +255,21 @@ impl App {
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_millis() as u64;
-                    let idle = now.saturating_sub(activity.last_ms());
-                    // 按压 + 晕染前段（约 0.3s）每 12ms 失效一次，配合系统 vsync 自动贴到 60fps；
-                    // 淡出阶段（到 0.9s）每 28ms 一次（约 30fps）；完全静止后不再重绘子窗口。
-                    let ping_due = if idle < 300 {
-                        now.saturating_sub(last_ping_ms) >= 12
-                    } else if idle < 900 {
-                        now.saturating_sub(last_ping_ms) >= 28
-                    } else {
-                        false
-                    };
-                    // 主窗口只需偶尔跑一帧维持子视口注册与 active 状态，固定 ≥250ms 一次。
-                    let main_due = now.saturating_sub(last_main_ms) >= 250;
-                    if !ping_due && !main_due {
-                        continue;
-                    }
-                    if ping_due {
-                        last_ping_ms = now;
-                    }
-                    if main_due {
-                        last_main_ms = now;
-                    }
-                    // 可见窗口失效（系统自动合并、并按 vsync 派发 WM_PAINT）；
-                    // 被遮挡/靠后的窗口系统不派发 WM_PAINT，则用 PostMessage 直接补发。
+                    // 分级控帧（类似 DLSS/FSR：算力留给正在看的前景窗口）：
+                    //  · 前景连续 Ping 窗口：按压段 ~60fps，淡出段 ~40/20fps
+                    //  · 其它可见连续 Ping 窗口：降一档（~40/20fps），肉眼仍连贯
+                    //  · 被完全遮挡的窗口：停止动画重绘（数据仍在后台累积），每 500ms 保活一帧
+                    //  · 主窗口：每 250ms 一帧，维持子视口注册与 active 状态
                     #[cfg(windows)]
-                    nudge_own_windows(now, ping_due, main_due, &mut last_posted);
+                    {
+                        let list = activities
+                            .lock()
+                            .map(|v| v.clone())
+                            .unwrap_or_default();
+                        nudge_own_windows(now, &list, &mut sched);
+                    }
                     #[cfg(not(windows))]
-                    let _ = (ping_due, main_due);
+                    let _ = (&activities, now);
                 }
             });
         }
@@ -310,7 +297,7 @@ impl App {
             alive: 0,
             backend,
             ping,
-            mode: ProbeMode::Wired,
+            mode,
             hl: Highlight::None,
             thresholds,
             show_about: false,
@@ -838,23 +825,49 @@ impl eframe::App for App {
 /// egui 的 request_repaint 在这种状态下也可能不再产生新帧，连续 Ping 的
 /// 界面就会停住不动。这里直接投递 WM_PAINT，让窗口照常走
 /// RedrawRequested → 完整 UI pass 的路径，后台也能持续刷新。
+/// 多窗口重绘调度状态（仅后台唤醒线程访问）。
 #[cfg(windows)]
-fn nudge_own_windows(now_ms: u64, ping_due: bool, main_due: bool, last_posted: &mut Vec<(isize, u64)>) {
-    use std::sync::Mutex;
+#[derive(Default)]
+struct NudgeSched {
+    /// 本进程顶层窗口缓存：`(hwnd, 连续 Ping 窗口的标题；主窗口为 None)` 与刷新时间。
+    wins: Vec<(isize, Option<String>)>,
+    wins_at: u64,
+    /// 每个窗口上次重绘/补发的时间戳。
+    last: Vec<(isize, u64)>,
+    /// 每个窗口露出的采样点数缓存 `(hwnd, 露出点数, 采样时间)`：每 100ms 重新采样一次。
+    vis: Vec<(isize, u32, u64)>,
+}
+
+#[cfg(windows)]
+impl NudgeSched {
+    fn last_of(&self, h: isize) -> u64 {
+        self.last.iter().find(|(k, _)| *k == h).map(|(_, t)| *t).unwrap_or(0)
+    }
+
+    fn touch(&mut self, h: isize, now: u64) {
+        match self.last.iter_mut().find(|(k, _)| *k == h) {
+            Some(slot) => slot.1 = now,
+            None => self.last.push((h, now)),
+        }
+    }
+}
+
+/// 按窗口分级补发重绘。
+///
+/// 关闭 swap 的 vsync 等待后，多开窗口不再互相抢占刷新周期；这里按「前景 / 背景可见 / 被遮挡」
+/// 三档控制每个窗口的失效节奏，并用各窗口自己的探测活动时钟判断动画阶段：
+/// 只给正在看的窗口满帧率，其余窗口降档，观感几乎无差别但重绘量大幅下降。
+#[cfg(windows)]
+fn nudge_own_windows(now_ms: u64, activities: &[(String, Arc<Activity>)], sched: &mut NudgeSched) {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT, TRUE};
     use windows_sys::Win32::Graphics::Gdi::{RDW_INVALIDATE, RedrawWindow};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-        IsWindowVisible, PostMessageW, WM_PAINT, WindowFromPoint,
+        EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+        IsIconic, IsWindowVisible, PostMessageW, WM_PAINT, WindowFromPoint,
     };
 
-    /// 本进程顶层窗口列表缓存：`(hwnd, 是否连续 Ping 子窗口)`，每 500ms 重新枚举一次。
-    /// 避免每帧 EnumWindows + GetWindowTextW 的开销。
-    type WinList = Vec<(isize, bool)>;
-    static CACHE: Mutex<Option<(u64, WinList)>> = Mutex::new(None);
-
     unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> i32 {
-        let list = unsafe { &mut *(lparam as *mut Vec<(isize, bool)>) };
+        let list = unsafe { &mut *(lparam as *mut Vec<(isize, Option<String>)>) };
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
         if pid != std::process::id() {
@@ -863,63 +876,129 @@ fn nudge_own_windows(now_ms: u64, ping_due: bool, main_due: bool, last_posted: &
         let mut buf = [0u16; 64];
         let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
         let n = n.clamp(0, buf.len() as i32) as usize;
-        let is_ping = String::from_utf16_lossy(&buf[..n]).contains("连续 Ping");
-        list.push((hwnd as isize, is_ping));
+        let title = String::from_utf16_lossy(&buf[..n]);
+        let entry = if title.contains("连续 Ping") { Some(title) } else { None };
+        list.push((hwnd as isize, entry));
         TRUE
     }
 
-    /// 窗口中心点是否被其它窗口压住。
-    unsafe fn is_occluded(hwnd: HWND) -> bool {
-        let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        if unsafe { GetWindowRect(hwnd, &mut rc) } == 0 {
-            return false;
+    /// 窗口矩形内网格式采样 + 四边内缩 16px 的边缘点，统计有多少点还露在外面
+    /// （`WindowFromPoint` 命中自己）。叠在后面的窗口哪怕只露出一条窄边也能识别为「部分可见」。
+    unsafe fn visible_points(hwnd: HWND, rect: &RECT) -> u32 {
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        let mut xs: Vec<i32> = Vec::with_capacity(9);
+        xs.push(rect.left + 16);
+        for i in 1..8 {
+            xs.push(rect.left + w * i / 8);
         }
-        let pt = POINT { x: (rc.left + rc.right) / 2, y: (rc.top + rc.bottom) / 2 };
-        let top = unsafe { WindowFromPoint(pt) };
-        top != hwnd
-    }
-
-    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let stale = match guard.as_ref() {
-        Some((at, _)) => now_ms.saturating_sub(*at) >= 500,
-        None => true,
-    };
-    if stale {
-        let mut list: Vec<(isize, bool)> = Vec::new();
-        unsafe {
-            EnumWindows(Some(collect), &mut list as *mut Vec<(isize, bool)> as LPARAM);
+        xs.push(rect.right - 16);
+        let mut ys: Vec<i32> = Vec::with_capacity(7);
+        ys.push(rect.top + 16);
+        for j in 1..6 {
+            ys.push(rect.top + h * j / 6);
         }
-        *guard = Some((now_ms, list));
-    }
-    let Some((_, list)) = guard.as_ref() else {
-        return;
-    };
-
-    for &(h, is_ping) in list {
-        let hwnd = h as HWND;
-        let want = if is_ping { ping_due } else { main_due };
-        if !want {
-            continue;
-        }
-        if unsafe { IsWindowVisible(hwnd) } != TRUE || unsafe { IsIconic(hwnd) } != 0 {
-            continue;
-        }
-        if unsafe { is_occluded(hwnd) } {
-            // 靠后窗口：系统不会给它派发 WM_PAINT；直接补发，但节流到约 20fps，避免消息积压。
-            let last = last_posted
-                .iter()
-                .find(|(k, _)| *k == h)
-                .map(|(_, t)| *t)
-                .unwrap_or(0);
-            if now_ms.saturating_sub(last) >= 50 {
-                unsafe { PostMessageW(hwnd, WM_PAINT, 0, 0) };
-                match last_posted.iter_mut().find(|(k, _)| *k == h) {
-                    Some(slot) => slot.1 = now_ms,
-                    None => last_posted.push((h, now_ms)),
+        ys.push(rect.bottom - 16);
+        let mut hit = 0;
+        for &y in &ys {
+            for &x in &xs {
+                if unsafe { WindowFromPoint(POINT { x, y }) } == hwnd {
+                    hit += 1;
                 }
             }
-        } else {
-            // 可见窗口：只标脏，由系统合并请求并按刷新率派发 WM_PAINT，帧节奏贴着 vsync 走。
+        }
+        hit
+    }
+
+    if now_ms.saturating_sub(sched.wins_at) >= 500 || sched.wins.is_empty() {
+        let mut list: Vec<(isize, Option<String>)> = Vec::new();
+        unsafe {
+            EnumWindows(Some(collect), &mut list as *mut Vec<(isize, Option<String>)> as LPARAM);
+        }
+        sched.wins = list;
+        sched.wins_at = now_ms;
+    }
+
+    let fg = unsafe { GetForegroundWindow() };
+    // 决策：(hwnd, 是否可见标脏, 是否被遮挡补发)
+    let mut decisions: Vec<(isize, bool, bool)> = Vec::new();
+
+    for wi in 0..sched.wins.len() {
+        let (h, ref ping_title) = sched.wins[wi];
+        let hwnd = h as HWND;
+        if unsafe { IsWindowVisible(hwnd) } != TRUE || unsafe { IsIconic(hwnd) } != 0 {
+            sched.touch(h, now_ms);
+            continue;
+        }
+        let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if unsafe { GetWindowRect(hwnd, &mut rc) } == 0 {
+            continue;
+        }
+        // 可见性采样结果缓存 100ms：避免每个 4ms 帧都对每个窗口做一遍 WindowFromPoint。
+        let vis = match sched.vis.iter().find(|(k, _, _)| *k == h) {
+            Some(&(_, v, at)) if now_ms.saturating_sub(at) < 100 => v,
+            _ => {
+                let v = unsafe { visible_points(hwnd, &rc) };
+                match sched.vis.iter_mut().find(|(k, _, _)| *k == h) {
+                    Some(slot) => {
+                        slot.1 = v;
+                        slot.2 = now_ms;
+                    }
+                    None => sched.vis.push((h, v, now_ms)),
+                }
+                v
+            }
+        };
+        let elapsed = now_ms.saturating_sub(sched.last_of(h));
+
+        let Some(title) = ping_title else {
+            // 主窗口：固定 ≥250ms 一帧（被遮挡时也补一帧，保证子视口注册与 active 状态更新）。
+            if elapsed >= 250 {
+                if vis == 0 {
+                    decisions.push((h, false, true));
+                } else {
+                    decisions.push((h, true, false));
+                }
+            }
+            continue;
+        };
+
+        // 连续 Ping 子窗口：用该窗口自己的活动时钟判断动画阶段。
+        let Some(act) = activities.iter().find(|(t, _)| t == title).map(|(_, a)| a) else {
+            continue;
+        };
+        let idle = now_ms.saturating_sub(act.last_ms());
+        if idle >= 900 {
+            // 动画结束：不再主动重绘子窗口。
+            continue;
+        }
+        if vis == 0 {
+            // 完全被遮挡：停止动画（数据由后台采集线程照常累积），每 500ms 补一帧保活。
+            if elapsed >= 500 {
+                decisions.push((h, false, true));
+            }
+            continue;
+        }
+        // 分级帧间隔：前景满帧率，其余可见窗口降一档；动效曲线本身不变，只是采样点少一半。
+        let foreground = hwnd == fg;
+        let interval = match (foreground, idle) {
+            (true, 0..300) => 12,   // 按压 + 晕染前段 ≈ 60fps
+            (true, 300..450) => 25, // 回弹收尾 ≈ 40fps
+            (true, _) => 50,        // 余晕淡出 ≈ 20fps
+            (false, 0..300) => 25,  // 背景可见：按压段 ≈ 40fps
+            (false, _) => 50,       // 背景可见：淡出 ≈ 20fps
+        };
+        if elapsed >= interval {
+            decisions.push((h, true, false));
+        }
+    }
+
+    for (h, visible_now, occluded) in decisions {
+        let hwnd = h as HWND;
+        sched.touch(h, now_ms);
+        if occluded {
+            unsafe { PostMessageW(hwnd, WM_PAINT, 0, 0) };
+        } else if visible_now {
             unsafe { RedrawWindow(hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE) };
         }
     }

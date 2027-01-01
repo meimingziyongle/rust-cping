@@ -11,6 +11,8 @@ pub(crate) struct NicInfo {
     pub name: String,
     pub if_index: u32,
     pub is_default: bool,
+    /// 无线网卡（名称/描述带 WLAN、Wi-Fi、Wireless 等字样）：用于启动时自动选择无线模式。
+    pub is_wireless: bool,
 }
 
 impl NicInfo {
@@ -29,6 +31,19 @@ impl NicInfo {
     }
 }
 
+/// 名称/描述是否像无线网卡（WLAN / Wi-Fi / Wireless / 802.11 / 无线）。
+pub(crate) fn looks_wireless(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ["wlan", "wi-fi", "wifi", "wi fi", "wireless", "802.11", "无线"]
+        .iter()
+        .any(|k| lower.contains(k))
+}
+
+/// 当前主要使用的网卡：优先默认路由所在网卡，否则第一张可用网卡。
+pub(crate) fn primary(nics: &[NicInfo]) -> Option<&NicInfo> {
+    nics.iter().find(|n| n.is_default).or_else(|| nics.first())
+}
+
 /// 枚举本机 IPv4 网卡；默认路由所在网卡排在最前。
 pub(crate) fn enumerate() -> Vec<NicInfo> {
     imp::enumerate()
@@ -41,7 +56,7 @@ pub(crate) fn local_ipv4s() -> Vec<Ipv4Addr> {
 
 #[cfg(windows)]
 mod imp {
-    use super::NicInfo;
+    use super::{NicInfo, looks_wireless};
     use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GAA_FLAG_INCLUDE_GATEWAYS, GetAdaptersAddresses, GetBestInterface, IF_TYPE_SOFTWARE_LOOPBACK,
@@ -136,11 +151,15 @@ mod imp {
             }
             let Some(oct) = octets else { continue };
             let if_index = unsafe { a.Anonymous1.Anonymous.IfIndex };
+            let name = wide_to_string(a.FriendlyName);
+            let desc = wide_to_string(a.Description);
+            let is_wireless = looks_wireless(&name) || looks_wireless(&desc);
             out.push(NicInfo {
                 prefix: [oct[0], oct[1], oct[2]],
-                name: wide_to_string(a.FriendlyName),
+                name,
                 if_index,
                 is_default: best == Some(if_index),
+                is_wireless,
             });
         }
         out.sort_by_key(|n| (!n.is_default, n.if_index));
@@ -234,12 +253,57 @@ mod tests {
     }
 
     #[test]
+    fn detects_wireless_by_name_or_description() {
+        for n in [
+            "WLAN",
+            "wlan0",
+            "Intel(R) Wi-Fi 6 AX201 160MHz",
+            "Wireless Network Adapter",
+            "Qualcomm Atheros 802.11ac",
+            "无线网络连接",
+        ] {
+            assert!(looks_wireless(n), "应识别为无线: {n}");
+        }
+        for n in ["以太网", "Ethernet", "Realtek PCIe GbE Family Controller", "USB LAN", "本地连接"] {
+            assert!(!looks_wireless(n), "应识别为有线: {n}");
+        }
+    }
+
+    #[test]
+    fn primary_prefers_default_route_for_mode_choice() {
+        let eth = NicInfo {
+            prefix: [192, 168, 1],
+            name: "以太网".into(),
+            if_index: 7,
+            is_default: false,
+            is_wireless: false,
+        };
+        let wifi = NicInfo {
+            prefix: [192, 168, 2],
+            name: "WLAN".into(),
+            if_index: 12,
+            is_default: true,
+            is_wireless: true,
+        };
+        // 默认路由是无线网卡 → 自动选无线模式
+        let list = vec![wifi.clone(), eth.clone()];
+        assert!(primary(&list).unwrap().is_wireless);
+        // 默认路由是有线网卡 → 自动选有线模式
+        let eth_default = NicInfo { is_default: true, ..eth.clone() };
+        let wifi_other = NicInfo { is_default: false, ..wifi.clone() };
+        let list = vec![eth_default, wifi_other];
+        assert_eq!(primary(&list).unwrap().if_index, 7);
+        assert!(!primary(&list).unwrap().is_wireless);
+    }
+
+    #[test]
     fn label_uses_slash24_name() {
         let nic = NicInfo {
             prefix: [192, 168, 206],
             name: "以太网".into(),
             if_index: 1,
             is_default: true,
+            is_wireless: false,
         };
         assert_eq!(nic.label(), "192.168.206.0/24 · 以太网");
         assert_eq!(nic.prefix_text(), "192.168.206");
