@@ -41,8 +41,7 @@ const L_SLOW_FG: Color32 = Color32::from_rgb(22, 10, 64);
 const L_LEGEND_NORE: Color32 = Color32::from_rgb(148, 163, 184);
 const L_ACTIVE_FILL: Color32 = Color32::from_rgb(220, 247, 232);
 const L_LOCAL: Color32 = Color32::from_rgb(37, 99, 235);
-// 连续 Ping 键帽风：底座 / 键帽亮面 / 键帽暗面（投影色在 getter 中内联，需运行时构造）
-const L_KEY_BASE: Color32 = Color32::from_rgb(237, 242, 245);
+// 连续 Ping 键帽风：键帽亮面 / 键帽暗面（投影色在 getter 中内联，需运行时构造）
 const L_KEY_HI: Color32 = Color32::from_rgb(248, 251, 250);
 const L_KEY_LO: Color32 = Color32::from_rgb(226, 235, 231);
 
@@ -80,7 +79,6 @@ const D_SLOW_FG: Color32 = Color32::from_rgb(11, 7, 32);
 const D_LEGEND_NORE: Color32 = Color32::from_rgb(74, 90, 108);
 const D_ACTIVE_FILL: Color32 = Color32::from_rgb(18, 50, 34);
 const D_LOCAL: Color32 = Color32::from_rgb(96, 165, 250);
-const D_KEY_BASE: Color32 = Color32::from_rgb(29, 43, 66);
 const D_KEY_HI: Color32 = Color32::from_rgb(40, 58, 82);
 const D_KEY_LO: Color32 = Color32::from_rgb(24, 37, 57);
 
@@ -161,19 +159,12 @@ pub(crate) fn c_warn() -> Color32 { pick(L_WARN, D_WARN) }
 pub(crate) fn c_legend_nore() -> Color32 { pick(L_LEGEND_NORE, D_LEGEND_NORE) }
 pub(crate) fn c_active_fill() -> Color32 { pick(L_ACTIVE_FILL, D_ACTIVE_FILL) }
 pub(crate) fn c_local() -> Color32 { pick(L_LOCAL, D_LOCAL) }
-pub(crate) fn c_key_base() -> Color32 { pick(L_KEY_BASE, D_KEY_BASE) }
 pub(crate) fn c_key_hi() -> Color32 { pick(L_KEY_HI, D_KEY_HI) }
 pub(crate) fn c_key_lo() -> Color32 { pick(L_KEY_LO, D_KEY_LO) }
 pub(crate) fn c_key_shadow() -> Color32 {
     pick(
         Color32::from_rgba_unmultiplied(45, 65, 80, 56),
         Color32::from_rgba_unmultiplied(0, 0, 0, 140),
-    )
-}
-pub(crate) fn c_key_shadow2() -> Color32 {
-    pick(
-        Color32::from_rgba_unmultiplied(45, 65, 80, 41),
-        Color32::from_rgba_unmultiplied(0, 0, 0, 115),
     )
 }
 

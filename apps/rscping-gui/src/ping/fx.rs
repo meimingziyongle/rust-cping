@@ -4,7 +4,6 @@ use super::PingKind;
 use std::time::{Duration, Instant};
 
 pub(super) const HIT_MS: u64 = 720;      // 键帽按压回弹全程
-pub(super) const RING_MS: u64 = 900;     // 花瓣彩点飞散
 pub(super) const AMBIENT_MS: u64 = 850;  // 柔光晕染退去
 pub(super) const ROW_MS: u64 = 260;
 pub(super) const FLY_MS: u64 = 520;
@@ -20,7 +19,6 @@ pub(super) struct TimeoutFly {
 #[derive(Debug)]
 pub(super) struct PingFx {
     pub(super) hit: Option<Instant>,
-    pub(super) ring: Option<Instant>,
     pub(super) ambient: Option<Instant>,
     pub(super) row: Option<Instant>,
     pub(super) kind: PingKind,
@@ -33,7 +31,6 @@ impl PingFx {
     pub(super) fn new() -> Self {
         Self {
             hit: None,
-            ring: None,
             ambient: None,
             row: None,
             kind: PingKind::Timeout,
@@ -60,7 +57,6 @@ impl PingFx {
             .unwrap_or(true);
         if allow {
             self.hit = Some(now);
-            self.ring = Some(now);
             self.ambient = Some(now);
             self.last_fx = Some(now);
         }
@@ -69,7 +65,6 @@ impl PingFx {
     pub(super) fn kill(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.hit = None;
-        self.ring = None;
         self.ambient = None;
         self.row = None;
         self.flies.clear();
@@ -77,14 +72,11 @@ impl PingFx {
     }
 
     pub(super) fn prune(&mut self, now: Instant) {
-        let max_life = Duration::from_millis(AMBIENT_MS.max(FLY_MS).max(HIT_MS).max(RING_MS));
+        let max_life = Duration::from_millis(AMBIENT_MS.max(FLY_MS).max(HIT_MS));
         self.flies
             .retain(|f| now.duration_since(f.born) < Duration::from_millis(FLY_MS));
         if self.hit.is_some_and(|t| now.duration_since(t) >= max_life) {
             self.hit = None;
-        }
-        if self.ring.is_some_and(|t| now.duration_since(t) >= max_life) {
-            self.ring = None;
         }
         if self.ambient.is_some_and(|t| now.duration_since(t) >= max_life) {
             self.ambient = None;
