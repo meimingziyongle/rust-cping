@@ -5,6 +5,7 @@
 pub(crate) mod app;
 mod config;
 mod nic;
+mod ops;
 mod ping;
 
 use eframe::egui;

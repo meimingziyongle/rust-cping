@@ -13,8 +13,8 @@ use egui::Pos2;
 use rscping_core::{ProbeBackend, ProbeOutcome, TargetSpec, Tier, TierRules};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{self, Receiver, error::TryRecvError};
@@ -102,6 +102,10 @@ impl Spring {
     fn set_target(&mut self, t: f32) {
         self.target = t;
     }
+    /// 是否仍在运动（目标与当前位置不一致，或仍有速度）。
+    fn active(&self) -> bool {
+        (self.pos - self.target).abs() >= 0.001 || self.vel.abs() >= 0.001
+    }
     /// 弹簧积分：stiffness 300 / damping 10。
     fn step(&mut self, dt: f32) -> bool {
         if (self.pos - self.target).abs() < 0.001 && self.vel.abs() < 0.001 {
@@ -117,9 +121,16 @@ impl Spring {
     }
 }
 
+/// 气泡被点亮/重新悬停后的左右晃动时长（毫秒）。
+pub(super) const BUBBLE_WOBBLE_MS: u64 = 1600;
+
 struct Cell {
     status: Status,
     outcome: Option<ProbeOutcome>,
+    /// 探测到的可用运维功能位图（见 `ops::OPS`）；0 表示未探测到。
+    ops: u8,
+    /// 气泡晃动起始时间（探测到功能 / 鼠标重新悬停时刷新）。
+    bubble_t0: Option<Instant>,
     scale: Spring,
     dx: f32,
     dy: f32,
@@ -135,6 +146,8 @@ impl Cell {
         Self {
             status,
             outcome: None,
+            ops: 0,
+            bubble_t0: None,
             scale: Spring::new(),
             dx: 0.0,
             dy: 0.0,
@@ -201,6 +214,12 @@ pub(crate) struct App {
     pub(super) hovered_cell: Option<usize>,
     /// 上次检查 Windows 主题的时间。
     theme_checked: Instant,
+    /// 主页是否有动画/提示在跑：由主线程每帧写入，后台唤醒线程据此按 ~60fps 补帧。
+    home_busy: Arc<AtomicBool>,
+    /// 运维功能探测结果队列：`(轮次, 格号, 位图)`。
+    detect_results: Arc<Mutex<Vec<(u64, u8, u8)>>>,
+    /// 探测轮次标记：新扫描/重置时自增，过期探测结果作废。
+    detect_epoch: Arc<AtomicU64>,
 }
 
 impl App {
@@ -237,9 +256,13 @@ impl App {
         let cells = (0..=255u8).map(Cell::new).collect();
         let ping = PingWindowManager::new(Arc::clone(&backend));
         // 后台唤醒线程：窗口失焦/被遮挡时仍按固定频率唤醒重绘，保证连续 Ping 界面持续刷新。
+        let home_busy = Arc::new(AtomicBool::new(false));
+        let detect_results: Arc<Mutex<Vec<(u64, u8, u8)>>> = Arc::new(Mutex::new(Vec::new()));
+        let detect_epoch = Arc::new(AtomicU64::new(0));
         {
             let active = ping.active_flag();
             let activities = ping.activity_list();
+            let home_busy = Arc::clone(&home_busy);
             std::thread::spawn(move || {
                 #[cfg(windows)]
                 let mut sched = NudgeSched::default();
@@ -247,8 +270,8 @@ impl App {
                     // Windows 上 sleep 走高精度定时器（实测 12ms 约 12.6ms），
                     // 而 park_timeout 会被 15.6ms 系统时钟量化，帧节奏会明显抖动。
                     std::thread::sleep(Duration::from_millis(4));
-                    if !active.load(Ordering::Relaxed) {
-                        std::thread::sleep(Duration::from_millis(100));
+                    let busy_home = home_busy.load(Ordering::Relaxed);
+                    if !active.load(Ordering::Relaxed) && !busy_home {
                         continue;
                     }
                     let now = SystemTime::now()
@@ -259,17 +282,18 @@ impl App {
                     //  · 前景连续 Ping 窗口：按压段 ~60fps，淡出段 ~40/20fps
                     //  · 其它可见连续 Ping 窗口：降一档（~40/20fps），肉眼仍连贯
                     //  · 被完全遮挡的窗口：停止动画重绘（数据仍在后台累积），每 500ms 保活一帧
-                    //  · 主窗口：每 250ms 一帧，维持子视口注册与 active 状态
+                    //  · 主窗口：有动画（悬停弹簧、粒子、扫描、提示、气泡晃动）时 ~60fps，
+                    //    空闲时每 250ms 一帧维持子视口注册与 active 状态
                     #[cfg(windows)]
                     {
                         let list = activities
                             .lock()
                             .map(|v| v.clone())
                             .unwrap_or_default();
-                        nudge_own_windows(now, &list, &mut sched);
+                        nudge_own_windows(now, &list, busy_home, &mut sched);
                     }
                     #[cfg(not(windows))]
-                    let _ = (&activities, now);
+                    let _ = (&activities, now, busy_home);
                 }
             });
         }
@@ -311,6 +335,9 @@ impl App {
             seg_select: false,
             hovered_cell: None,
             theme_checked: Instant::now(),
+            home_busy,
+            detect_results,
+            detect_epoch,
         }
     }
 
@@ -425,6 +452,7 @@ impl App {
         if let Some(stop) = &self.stop_flag {
             stop.store(true, Ordering::Relaxed);
         }
+        self.cancel_ops_detection();
         self.epoch = self.epoch.wrapping_add(1);
         self.rx = None;
         self.scanning = false;
@@ -437,6 +465,8 @@ impl App {
                 cell.status = Status::Idle;
             }
             cell.outcome = None;
+            cell.ops = 0;
+            cell.bubble_t0 = None;
             cell.scale = Spring::new();
             cell.dx = 0.0;
             cell.dy = 0.0;
@@ -553,17 +583,86 @@ impl App {
         }
     }
 
+    // ---------- 运维功能探测 ----------
+    /// 作废进行中的探测（新一轮扫描或重置时调用）。
+    fn cancel_ops_detection(&mut self) {
+        self.detect_epoch.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut q) = self.detect_results.lock() {
+            q.clear();
+        }
+    }
+
+    /// 群 Ping 结束后，对存活主机并发探测右键运维功能对应的端口；
+    /// 任一功能可用即写入结果队列并唤醒界面，在格子右上角挂出晃动的小气泡。
+    fn start_ops_detection(&mut self, ctx: &egui::Context) {
+        let epoch = self.detect_epoch.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let base = self.base_string();
+        let mut targets: Vec<(u8, Ipv4Addr)> = Vec::new();
+        for idx in 1..255u8 {
+            if matches!(
+                self.cells[idx as usize].outcome,
+                Some(ProbeOutcome::Alive { .. })
+            ) && let Ok(addr) = format!("{base}.{idx}").parse::<Ipv4Addr>()
+            {
+                targets.push((idx, addr));
+            }
+        }
+        if targets.is_empty() {
+            return;
+        }
+        let results = Arc::clone(&self.detect_results);
+        let cancel = Arc::clone(&self.detect_epoch);
+        let ctx = ctx.clone();
+        runtime().spawn(async move {
+            let sem = Arc::new(Semaphore::new(96));
+            let mut tasks = Vec::with_capacity(targets.len());
+            for (idx, addr) in targets {
+                let sem = Arc::clone(&sem);
+                let results = Arc::clone(&results);
+                let cancel = Arc::clone(&cancel);
+                let ctx = ctx.clone();
+                tasks.push(tokio::spawn(async move {
+                    let Ok(_permit) = sem.acquire().await else {
+                        return;
+                    };
+                    if cancel.load(Ordering::Relaxed) != epoch {
+                        return;
+                    }
+                    let mask = tokio::task::spawn_blocking(move || {
+                        crate::ops::probe_ops(addr, Duration::from_millis(250))
+                    })
+                    .await
+                    .unwrap_or(0);
+                    if mask != 0 && cancel.load(Ordering::Relaxed) == epoch {
+                        if let Ok(mut q) = results.lock() {
+                            q.push((epoch, idx, mask));
+                        }
+                        ctx.request_repaint();
+                    }
+                }));
+            }
+            for h in tasks {
+                let _ = h.await;
+            }
+        });
+    }
+
     // ---------- 扫描 ----------
     fn start_scan(&mut self) {
         if self.scanning || !self.prefix_valid {
             return;
         }
+        self.cancel_ops_detection();
         for cell in &mut self.cells {
+            cell.ops = 0;
+            cell.bubble_t0 = None;
             if cell.status == Status::Disabled {
                 continue;
             }
             cell.status = Status::Idle;
             cell.outcome = None;
+            cell.ops = 0;
+            cell.bubble_t0 = None;
             cell.scale = Spring::new();
             cell.dx = 0.0;
             cell.dy = 0.0;
@@ -753,8 +852,31 @@ impl App {
             if finished {
                 self.scanning = false;
                 self.finished_at = Some(Instant::now());
+                // 本轮群 Ping 扫完：对存活主机开始探测右键运维功能的可用性。
+                self.start_ops_detection(&ctx);
             } else {
                 self.rx = Some(rx);
+            }
+        }
+
+        // 1.5 收取运维功能探测结果：任一新发现的功能就点亮气泡并触发晃動。
+        let got: Vec<(u64, u8, u8)> = match self.detect_results.lock() {
+            Ok(mut q) => std::mem::take(&mut *q),
+            Err(_) => Vec::new(),
+        };
+        if !got.is_empty() {
+            let cur = self.detect_epoch.load(Ordering::Relaxed);
+            let now = Instant::now();
+            for (ep, idx, mask) in got {
+                if ep != cur {
+                    continue;
+                }
+                let cell = &mut self.cells[idx as usize];
+                let fresh = mask & !cell.ops;
+                if fresh != 0 {
+                    cell.ops |= mask;
+                    cell.bubble_t0 = Some(now);
+                }
             }
         }
 
@@ -779,11 +901,6 @@ impl App {
             }
         }
 
-        // 仅在存在动画或提示时请求重绘。
-        if moving || self.scanning || !self.sparks.is_empty() || self.notice_active() {
-            ctx.request_repaint();
-        }
-
         // 3. 布局：header 42 + board 326 + footer 28 = 396，不额外加段间距。
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         ui.painter().rect_filled(ui.max_rect(), 0.0, theme::c_win());
@@ -796,6 +913,28 @@ impl App {
             }
             self.draw_footer(ui);
         });
+
+        // 主页有动画/提示时只置忙碌标记，由后台唤醒线程按 ~60fps 补帧；
+        // 不再用 egui 的即时重绘请求（关闭 vsync 后会把帧率推到几百 fps 造成悬停卡顿）。
+        // 注意要在绘制之后判断：悬停触发的弹簧目标/粒子是在本帧绘制中才设置的。
+        let wobbling = self.cells.iter().any(|c| {
+            c.ops != 0
+                && c.bubble_t0.is_some_and(|t| {
+                    Instant::now().duration_since(t) < Duration::from_millis(BUBBLE_WOBBLE_MS)
+                })
+        });
+        let mut busy =
+            moving || self.scanning || !self.sparks.is_empty() || self.notice_active() || wobbling;
+        if !busy {
+            busy = self.cells.iter().any(|c| {
+                c.scale.active()
+                    || c.dx.abs() > 0.01
+                    || c.dvx.abs() > 0.01
+                    || c.dy.abs() > 0.01
+                    || c.dvy.abs() > 0.01
+            });
+        }
+        self.home_busy.store(busy, Ordering::Relaxed);
 
         // 4. 连续 Ping 子视口
         self.show_ping_viewport(&ctx);
@@ -858,7 +997,12 @@ impl NudgeSched {
 /// 三档控制每个窗口的失效节奏，并用各窗口自己的探测活动时钟判断动画阶段：
 /// 只给正在看的窗口满帧率，其余窗口降档，观感几乎无差别但重绘量大幅下降。
 #[cfg(windows)]
-fn nudge_own_windows(now_ms: u64, activities: &[(String, Arc<Activity>)], sched: &mut NudgeSched) {
+fn nudge_own_windows(
+    now_ms: u64,
+    activities: &[(String, Arc<Activity>)],
+    home_busy: bool,
+    sched: &mut NudgeSched,
+) {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT, TRUE};
     use windows_sys::Win32::Graphics::Gdi::{RDW_INVALIDATE, RedrawWindow};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -952,8 +1096,9 @@ fn nudge_own_windows(now_ms: u64, activities: &[(String, Arc<Activity>)], sched:
         let elapsed = now_ms.saturating_sub(sched.last_of(h));
 
         let Some(title) = ping_title else {
-            // 主窗口：固定 ≥250ms 一帧（被遮挡时也补一帧，保证子视口注册与 active 状态更新）。
-            if elapsed >= 250 {
+            // 主窗口：有动画时 ~60fps（16ms 一帧），空闲时 ≥250ms 一帧保活。
+            let interval = if home_busy { 16 } else { 250 };
+            if elapsed >= interval {
                 if vis == 0 {
                     decisions.push((h, false, true));
                 } else {
