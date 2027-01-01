@@ -34,6 +34,32 @@ const KEY_CAP_HALF: f32 = 80.0;
 const KEY_CAP_R: f32 = 33.0;
 const KEY_PRESS_DY: f32 = 7.0;
 
+/// hero 中央显示本次 ping 值：大号数字 + 右侧小号 "ms"；位数多时自动缩一号。
+fn draw_hero_rtt(painter: &egui::Painter, center: Pos2, ms: u64, color: Color32) {
+    let text = ms.to_string();
+    let num_size = match text.len() {
+        0..=2 => 60.0,
+        3 => 50.0,
+        _ => 42.0,
+    };
+    let g_num = painter.layout_no_wrap(text, FontId::monospace(num_size), color);
+    let g_unit = painter.layout_no_wrap("ms".to_owned(), FontId::monospace(20.0), color);
+    let gap = 3.0_f32;
+    let nw = g_num.size().x;
+    let nh = g_num.size().y;
+    let uw = g_unit.size().x;
+    let uh = g_unit.size().y;
+    let total = nw + gap + uw;
+    let x0 = center.x - total * 0.5;
+    let mid_y = center.y - 6.0;
+    painter.galley(Pos2::new(x0, mid_y - nh * 0.5), g_num, color);
+    painter.galley(
+        Pos2::new(x0 + nw + gap, mid_y + nh * 0.5 - uh - 4.0),
+        g_unit,
+        color,
+    );
+}
+
 /// 键帽：圆角方块 + 柔和投影 + 上亮下暗渐变；命中时随按压缩小并下沉。
 fn draw_keycap(painter: &egui::Painter, center: Pos2, press: f32, active: bool) {
     use egui::epaint::Shadow;
@@ -288,7 +314,6 @@ impl PingWindow {
 
     fn draw_live(&mut self, ui: &mut egui::Ui, content_h: f32, now: Instant) {
         let ip = self.addr.to_string();
-        let octet = self.addr.octets()[3].to_string();
         let rows: Vec<&PingRecord> = self.records.iter().rev().take(LOG_ROWS).collect();
 
         ui.horizontal(|ui| {
@@ -298,7 +323,7 @@ impl PingWindow {
             let (hero, _) = ui.allocate_exact_size(Vec2::new(252.0, content_h), Sense::hover());
             let timeout_target = Pos2::new(hero.min.x + 12.0 + 2.0 * 58.0 + 26.5, hero.max.y - 28.0);
 
-            self.draw_hero(ui, hero, &rows, &ip, &octet, now);
+            self.draw_hero(ui, hero, &rows, &ip, now);
 
             ui.painter().line_segment(
                 [
@@ -319,7 +344,6 @@ impl PingWindow {
         rect: Rect,
         rows: &[&PingRecord],
         ip: &str,
-        octet: &str,
         now: Instant,
     ) {
         let painter = ui.painter();
@@ -352,20 +376,34 @@ impl PingWindow {
             (true, PingKind::Timeout) | (false, _) => theme::c_dim(),
             (true, _) => kind_color(kind),
         };
-        painter.text(
-            Pos2::new(cap_center.x, cap_center.y - 8.0),
-            Align2::CENTER_CENTER,
-            octet,
-            FontId::monospace(60.0),
-            fg,
-        );
+        match last.and_then(|r| r.rtt_ms) {
+            Some(ms) => draw_hero_rtt(painter, cap_center, ms, fg),
+            None if active => {
+                painter.text(
+                    Pos2::new(cap_center.x, cap_center.y - 4.0),
+                    Align2::CENTER_CENTER,
+                    "超时",
+                    FontId::monospace(38.0),
+                    fg,
+                );
+            }
+            None => {
+                painter.text(
+                    Pos2::new(cap_center.x, cap_center.y - 4.0),
+                    Align2::CENTER_CENTER,
+                    "--",
+                    FontId::monospace(52.0),
+                    fg,
+                );
+            }
+        }
         let [fr, fgc, fb, _] = fg.to_array();
         painter.text(
-            Pos2::new(cap_center.x, cap_center.y + 44.0),
+            Pos2::new(cap_center.x, cap_center.y + 46.0),
             Align2::CENTER_CENTER,
             ip,
-            FontId::monospace(10.0),
-            Color32::from_rgba_unmultiplied(fr, fgc, fb, 175),
+            FontId::monospace(11.5),
+            Color32::from_rgba_unmultiplied(fr, fgc, fb, 205),
         );
 
         let stats_y = stage_center.y + 128.0;

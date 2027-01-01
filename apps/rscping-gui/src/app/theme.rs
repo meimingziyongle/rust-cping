@@ -159,6 +159,21 @@ pub(crate) fn c_warn() -> Color32 { pick(L_WARN, D_WARN) }
 pub(crate) fn c_legend_nore() -> Color32 { pick(L_LEGEND_NORE, D_LEGEND_NORE) }
 pub(crate) fn c_active_fill() -> Color32 { pick(L_ACTIVE_FILL, D_ACTIVE_FILL) }
 pub(crate) fn c_local() -> Color32 { pick(L_LOCAL, D_LOCAL) }
+/// 服务标识外圈描边色（浅色白 / 深色浅蓝白），在彩色格子上都清晰。
+pub(crate) fn c_bubble() -> Color32 {
+    pick(
+        Color32::from_rgb(255, 255, 255),
+        Color32::from_rgb(226, 236, 250),
+    )
+}
+
+/// 服务标识主色（青绿）：与蓝「本机 IP」角标区分开。
+pub(crate) fn c_service() -> Color32 {
+    pick(
+        Color32::from_rgb(13, 148, 136),
+        Color32::from_rgb(45, 212, 191),
+    )
+}
 pub(crate) fn c_key_hi() -> Color32 { pick(L_KEY_HI, D_KEY_HI) }
 pub(crate) fn c_key_lo() -> Color32 { pick(L_KEY_LO, D_KEY_LO) }
 pub(crate) fn c_key_shadow() -> Color32 {

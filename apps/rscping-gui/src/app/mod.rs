@@ -121,15 +121,15 @@ impl Spring {
     }
 }
 
-/// 气泡被点亮/重新悬停后的左右晃动时长（毫秒）。
-pub(super) const BUBBLE_WOBBLE_MS: u64 = 1600;
+/// 服务标识出现时的弹入动画时长（毫秒）。
+pub(super) const OPS_MARK_POP_MS: u64 = 220;
 
 struct Cell {
     status: Status,
     outcome: Option<ProbeOutcome>,
     /// 探测到的可用运维功能位图（见 `ops::OPS`）；0 表示未探测到。
     ops: u8,
-    /// 气泡晃动起始时间（探测到功能 / 鼠标重新悬停时刷新）。
+    /// 服务标识出现时间（弹入动画起点）。
     bubble_t0: Option<Instant>,
     scale: Spring,
     dx: f32,
@@ -220,6 +220,10 @@ pub(crate) struct App {
     detect_results: Arc<Mutex<Vec<(u64, u8, u8)>>>,
     /// 探测轮次标记：新扫描/重置时自增，过期探测结果作废。
     detect_epoch: Arc<AtomicU64>,
+    /// 是否已完成过一轮群 Ping（完成后「探测」按钮才可用）。
+    ops_ready: bool,
+    /// 是否正在跑服务探测（按钮显示“探测中”并防重复点击）。
+    ops_running: bool,
 }
 
 impl App {
@@ -282,7 +286,7 @@ impl App {
                     //  · 前景连续 Ping 窗口：按压段 ~60fps，淡出段 ~40/20fps
                     //  · 其它可见连续 Ping 窗口：降一档（~40/20fps），肉眼仍连贯
                     //  · 被完全遮挡的窗口：停止动画重绘（数据仍在后台累积），每 500ms 保活一帧
-                    //  · 主窗口：有动画（悬停弹簧、粒子、扫描、提示、气泡晃动）时 ~60fps，
+                    //  · 主窗口：有动画（悬停弹簧、粒子、扫描、提示、服务标识弹入）时 ~60fps，
                     //    空闲时每 250ms 一帧维持子视口注册与 active 状态
                     #[cfg(windows)]
                     {
@@ -338,6 +342,8 @@ impl App {
             home_busy,
             detect_results,
             detect_epoch,
+            ops_ready: false,
+            ops_running: false,
         }
     }
 
@@ -453,6 +459,8 @@ impl App {
             stop.store(true, Ordering::Relaxed);
         }
         self.cancel_ops_detection();
+        self.ops_ready = false;
+        self.ops_running = false;
         self.epoch = self.epoch.wrapping_add(1);
         self.rx = None;
         self.scanning = false;
@@ -592,10 +600,17 @@ impl App {
         }
     }
 
-    /// 群 Ping 结束后，对存活主机并发探测右键运维功能对应的端口；
-    /// 任一功能可用即写入结果队列并唤醒界面，在格子右上角挂出晃动的小气泡。
+    /// 按钮触发：对整张表里存活的主机并发探测右键运维功能对应的端口，
+    /// 任一功能可用即写入结果队列并唤醒界面，在格子右上角挂出小气泡。
     fn start_ops_detection(&mut self, ctx: &egui::Context) {
-        let epoch = self.detect_epoch.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        if !self.ops_ready || self.ops_running {
+            return;
+        }
+        // 重跑探测：先清掉上一轮的气泡与结果。
+        for cell in &mut self.cells {
+            cell.ops = 0;
+            cell.bubble_t0 = None;
+        }
         let base = self.base_string();
         let mut targets: Vec<(u8, Ipv4Addr)> = Vec::new();
         for idx in 1..255u8 {
@@ -608,8 +623,11 @@ impl App {
             }
         }
         if targets.is_empty() {
+            self.set_notice("没有存活主机，无法探测服务".to_string());
             return;
         }
+        let epoch = self.detect_epoch.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        self.ops_running = true;
         let results = Arc::clone(&self.detect_results);
         let cancel = Arc::clone(&self.detect_epoch);
         let ctx = ctx.clone();
@@ -644,6 +662,13 @@ impl App {
             for h in tasks {
                 let _ = h.await;
             }
+            // 结束标记（格号 255 保留，不可能是有效主机索引）。
+            if cancel.load(Ordering::Relaxed) == epoch {
+                if let Ok(mut q) = results.lock() {
+                    q.push((epoch, u8::MAX, 0));
+                }
+                ctx.request_repaint();
+            }
         });
     }
 
@@ -653,6 +678,8 @@ impl App {
             return;
         }
         self.cancel_ops_detection();
+        self.ops_ready = false;
+        self.ops_running = false;
         for cell in &mut self.cells {
             cell.ops = 0;
             cell.bubble_t0 = None;
@@ -661,8 +688,6 @@ impl App {
             }
             cell.status = Status::Idle;
             cell.outcome = None;
-            cell.ops = 0;
-            cell.bubble_t0 = None;
             cell.scale = Spring::new();
             cell.dx = 0.0;
             cell.dy = 0.0;
@@ -852,14 +877,14 @@ impl App {
             if finished {
                 self.scanning = false;
                 self.finished_at = Some(Instant::now());
-                // 本轮群 Ping 扫完：对存活主机开始探测右键运维功能的可用性。
-                self.start_ops_detection(&ctx);
+                // 首次（或新的一轮）群 Ping 扫完：解锁「探测」按钮，由用户手动触发。
+                self.ops_ready = true;
             } else {
                 self.rx = Some(rx);
             }
         }
 
-        // 1.5 收取运维功能探测结果：任一新发现的功能就点亮气泡并触发晃動。
+        // 1.5 收取服务探测结果：发现新服务就更新位图并播放标识弹入。
         let got: Vec<(u64, u8, u8)> = match self.detect_results.lock() {
             Ok(mut q) => std::mem::take(&mut *q),
             Err(_) => Vec::new(),
@@ -869,6 +894,11 @@ impl App {
             let now = Instant::now();
             for (ep, idx, mask) in got {
                 if ep != cur {
+                    continue;
+                }
+                if idx == u8::MAX {
+                    // 本轮探测全部结束。
+                    self.ops_running = false;
                     continue;
                 }
                 let cell = &mut self.cells[idx as usize];
@@ -917,14 +947,18 @@ impl App {
         // 主页有动画/提示时只置忙碌标记，由后台唤醒线程按 ~60fps 补帧；
         // 不再用 egui 的即时重绘请求（关闭 vsync 后会把帧率推到几百 fps 造成悬停卡顿）。
         // 注意要在绘制之后判断：悬停触发的弹簧目标/粒子是在本帧绘制中才设置的。
-        let wobbling = self.cells.iter().any(|c| {
+        let appearing = self.cells.iter().any(|c| {
             c.ops != 0
                 && c.bubble_t0.is_some_and(|t| {
-                    Instant::now().duration_since(t) < Duration::from_millis(BUBBLE_WOBBLE_MS)
+                    Instant::now().duration_since(t) < Duration::from_millis(OPS_MARK_POP_MS)
                 })
         });
-        let mut busy =
-            moving || self.scanning || !self.sparks.is_empty() || self.notice_active() || wobbling;
+        let mut busy = moving
+            || self.scanning
+            || self.ops_running
+            || !self.sparks.is_empty()
+            || self.notice_active()
+            || appearing;
         if !busy {
             busy = self.cells.iter().any(|c| {
                 c.scale.active()

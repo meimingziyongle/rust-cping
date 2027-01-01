@@ -1,6 +1,6 @@
 //! 主页绘制实现（对齐 rscping-v4.html 的 592×398 布局）。
 
-use super::{App, BUBBLE_WOBBLE_MS, Highlight, Kind, Spark, ViewMode, theme};
+use super::{App, Highlight, Kind, OPS_MARK_POP_MS, Spark, ViewMode, theme};
 use crate::config::ProbeMode;
 use crate::{CELL, COLS, GAP, HOSTS, ROWS, SPARK_CAP};
 use eframe::egui;
@@ -25,22 +25,6 @@ struct TableRow {
     rtt_ms: Option<u128>,
     kind: Kind,
     local: bool,
-}
-
-/// 格子里显示延迟：数字 + 更小号的 "ms"，整体居中；3 位数时数字缩小一点以放进 24px 格子。
-fn draw_rtt_label(painter: &egui::Painter, center: Pos2, ms: u128, color: Color32) {
-    let num = ms.to_string();
-    let num_size = if num.len() >= 3 { 8.6 } else { 10.5 };
-    let g_num = painter.layout_no_wrap(num, FontId::monospace(num_size), color);
-    let g_unit = painter.layout_no_wrap("ms".to_owned(), FontId::monospace(6.2), color);
-    let (nw, nh) = (g_num.size().x, g_num.size().y);
-    let (uw, uh) = (g_unit.size().x, g_unit.size().y);
-    let gap = 0.4_f32;
-    let x0 = center.x - (nw + gap + uw) * 0.5;
-    let npos = Pos2::new(x0, center.y - nh * 0.5 - 0.2);
-    let upos = Pos2::new(x0 + nw + gap, npos.y + nh - uh - 0.6);
-    painter.galley(npos, g_num, color);
-    painter.galley(upos, g_unit, color);
 }
 
 fn tier_label(tier: Tier) -> &'static str {
@@ -186,6 +170,42 @@ impl App {
                     }
                     ui.add_space(4.0);
                 }
+
+                // 服务探测按钮：位于 表单 / 图形 双模式右侧，首次群 Ping 扫完前灰掉不可用。
+                let can_probe = self.ops_ready && !self.ops_running;
+                let probing = self.ops_running;
+                let (probe_fill, probe_fg) = if can_probe {
+                    (theme::c_input(), theme::c_text())
+                } else if probing {
+                    (theme::c_input(), theme::c_local())
+                } else {
+                    (
+                        theme::blend(theme::c_input(), theme::c_win(), 0.55),
+                        theme::blend(theme::c_dim(), theme::c_win(), 0.6),
+                    )
+                };
+                let probe_label = if probing { "探测中" } else { "探测" };
+                let probe = ui.add_sized(
+                    [46.0, 22.0],
+                    egui::Button::new(
+                        egui::RichText::new(probe_label)
+                            .font(FontId::proportional(10.0))
+                            .strong()
+                            .color(probe_fg),
+                    )
+                    .fill(probe_fill),
+                );
+                let probe = probe.on_hover_text(if probing {
+                    "正在对存活主机探测服务…"
+                } else if self.ops_ready {
+                    "对存活主机探测 SSH / RDP / Telnet / HTTP / HTTPS"
+                } else {
+                    "先完成一次群 Ping，再探测各主机的可用服务"
+                });
+                if probe.clicked() && can_probe {
+                    self.start_ops_detection(ui.ctx());
+                }
+                ui.add_space(4.0);
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(10.0);
@@ -581,17 +601,15 @@ impl App {
         }
         // 悬停高亮统一在全部格子绘制完后叠加，避免被相邻格子覆盖导致“显示 bug”。
         self.draw_hover_overlay(ui, board);
-        self.draw_bubbles(ui, board, Instant::now());
+        self.draw_service_marks(ui, board, Instant::now());
         self.draw_sparks(ui, board);
     }
 
-    /// 探测到可用运维功能的格子：右上角挂一个左右轻晃的小对话气泡。
-    fn draw_bubbles(&self, ui: &egui::Ui, board: Rect, now: Instant) {
-        use egui::epaint::{PathShape, PathStroke};
+    /// 探测到可用服务的格子：右下角一枚小青绿圆点标识（完全在格子内，不压相邻格子）。
+    /// 出现时快速弹入一下，之后保持静止；具体服务在悬停提示里列出。
+    fn draw_service_marks(&self, ui: &egui::Ui, board: Rect, now: Instant) {
         let painter = ui.painter_at(board);
         let origin = Pos2::new(board.min.x + 10.0, board.min.y + 10.0);
-        let fill = theme::c_dialog();
-        let line = || PathStroke::new(1.2, theme::c_local());
         for (idx, cell) in self.cells.iter().enumerate().take(255).skip(1) {
             if cell.ops == 0 {
                 continue;
@@ -602,40 +620,23 @@ impl App {
                 origin + Vec2::new(col as f32 * (CELL + GAP), row as f32 * (CELL + GAP)),
                 Vec2::splat(CELL),
             );
-            // 气泡围绕格子右上角摆动（像挂在角上的小牌子）。
-            let anchor = Pos2::new(rect.max.x + 0.5, rect.min.y - 0.5);
-            let angle = match cell.bubble_t0 {
+            let scale = match cell.bubble_t0 {
                 Some(t0) => {
-                    let s = now.duration_since(t0).as_secs_f32();
-                    if (s * 1000.0) < BUBBLE_WOBBLE_MS as f32 {
-                        let env = (-s * 2.0).exp();
-                        0.30 * env * (s * std::f32::consts::TAU * 3.0).sin()
+                    let t = (now.duration_since(t0).as_secs_f32() * 1000.0
+                        / OPS_MARK_POP_MS as f32)
+                        .clamp(0.0, 1.0);
+                    if t >= 1.0 {
+                        1.0
                     } else {
-                        0.0
+                        0.35 + 0.65 * (1.0 - (1.0 - t) * (1.0 - t))
                     }
                 }
-                None => 0.0,
+                None => 1.0,
             };
-            let (sa, ca) = angle.sin_cos();
-            let place =
-                |x: f32, y: f32| Pos2::new(anchor.x + x * ca - y * sa, anchor.y + x * sa + y * ca);
-
-            // 尾巴（先画，内侧被气泡主体盖住）
-            let tail = vec![
-                place(-9.0, -5.0),
-                place(-2.4, -3.9),
-                place(-3.4, -0.6),
-            ];
-            painter.add(egui::Shape::convex_polygon(tail, fill, line()));
-
-            // 气泡主体：小椭圆（顺时针采样，保证填充正确）
-            let (cx, cy, rx, ry) = (-4.0_f32, -8.6_f32, 7.2_f32, 4.9_f32);
-            let mut body = Vec::with_capacity(20);
-            for k in 0..20 {
-                let th = k as f32 / 20.0 * std::f32::consts::TAU;
-                body.push(place(cx + rx * th.cos(), cy + ry * th.sin()));
-            }
-            painter.add(egui::Shape::Path(PathShape::convex_polygon(body, fill, line())));
+            // 圆点中心离格子右/下边各 5.4，半径 2.9：整体完全落在格子内，不碰相邻格子。
+            let center = Pos2::new(rect.max.x - 5.4, rect.max.y - 5.4);
+            painter.circle_filled(center, 2.9 * scale, theme::c_bubble());
+            painter.circle_filled(center, 1.9 * scale, theme::c_service());
         }
     }
 
@@ -712,42 +713,25 @@ impl App {
             .parse::<Ipv4Addr>()
             .map(|a| self.local_ips.contains(&a))
             .unwrap_or(false);
-        let mut detail = match self.cells[idx].outcome.as_ref() {
+        let mut hover = match self.cells[idx].outcome.as_ref() {
             Some(ProbeOutcome::Alive { rtt }) => {
                 let tier = self.cells[idx]
                     .outcome
                     .as_ref()
                     .map(|o| o.tier_with(&rules))
                     .unwrap_or(Tier::NoReply);
-                format!("{} ms · {}", rtt.as_millis(), tier_label(tier))
+                format!("{} · {} ms · {}", ip, rtt.as_millis(), tier_label(tier))
             }
-            _ => "无响应".to_string(),
+            _ => format!("{} · 无响应", ip),
         };
         if is_local {
-            detail.push_str(" · 本机 IP");
+            hover.push_str(" · 本机 IP");
         }
         let ops_text = crate::ops::mask_label(self.cells[idx].ops);
-        // 悬停提示：第一行完整 IP（字号比默认提示稍大），第二行延迟/档位，探测到运维功能时再列一行。
-        let response = response.on_hover_ui(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(
-                egui::RichText::new(ip.as_str())
-                    .font(FontId::monospace(13.5))
-                    .color(theme::c_text()),
-            );
-            ui.label(
-                egui::RichText::new(detail.as_str())
-                    .font(FontId::monospace(11.0))
-                    .color(theme::c_dim()),
-            );
-            if !ops_text.is_empty() {
-                ui.label(
-                    egui::RichText::new(format!("可用运维：{ops_text}"))
-                        .font(FontId::monospace(11.0))
-                        .color(theme::c_local()),
-                );
-            }
-        });
+        if !ops_text.is_empty() {
+            hover.push_str(&format!(" · 可用服务：{ops_text}"));
+        }
+        let response = response.on_hover_text(hover);
 
         // 右键菜单
         response.context_menu(|ui| {
@@ -758,7 +742,7 @@ impl App {
             ui.set_min_width(190.0);
             ui.set_max_width(190.0);
 
-            let detail = match self.cells[idx].outcome.as_ref() {
+            let mut detail = match self.cells[idx].outcome.as_ref() {
                 Some(o) if o.is_alive() => {
                     let rtt = match o {
                         ProbeOutcome::Alive { rtt } => rtt.as_millis(),
@@ -768,6 +752,10 @@ impl App {
                 }
                 _ => " · 无响应".to_string(),
             };
+            let menu_ops = crate::ops::mask_label(self.cells[idx].ops);
+            if !menu_ops.is_empty() {
+                detail.push_str(&format!(" · 服务：{menu_ops}"));
+            }
             ui.label(
                 egui::RichText::new(format!("{}{}", ip, detail))
                     .font(FontId::monospace(11.0))
@@ -847,9 +835,6 @@ impl App {
                 cell.was_hovered = true;
                 cell.scale.set_target(1.12);
                 enter_hover = true;
-                if cell.ops != 0 {
-                    cell.bubble_t0 = Some(Instant::now());
-                }
             } else if !hovered && cell.was_hovered && !cell.dragging {
                 cell.was_hovered = false;
                 cell.scale.set_target(1.0);
@@ -929,29 +914,13 @@ impl App {
             }
         }
 
-        match self.cells[idx].outcome.as_ref() {
-            Some(ProbeOutcome::Alive { rtt }) => {
-                draw_rtt_label(painter, draw.center(), rtt.as_millis(), style.fg);
-            }
-            Some(_) => {
-                painter.text(
-                    draw.center(),
-                    Align2::CENTER_CENTER,
-                    "超时",
-                    FontId::monospace(8.0),
-                    style.fg,
-                );
-            }
-            None => {
-                painter.text(
-                    draw.center(),
-                    Align2::CENTER_CENTER,
-                    idx.to_string(),
-                    FontId::monospace(10.0),
-                    style.fg,
-                );
-            }
-        }
+        painter.text(
+            draw.center(),
+            Align2::CENTER_CENTER,
+            idx.to_string(),
+            FontId::monospace(10.0),
+            style.fg,
+        );
 
         // 本机 IP 特殊高亮：无字符，仅描边 + 右上角小圆点；悬停提示中附加“本机 IP”。
         if is_local && kind != Kind::Dis {
