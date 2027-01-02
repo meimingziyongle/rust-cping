@@ -86,10 +86,10 @@ mod imp {
         (rc == NO_ERROR && idx != 0).then_some(idx)
     }
 
-    pub(super) fn enumerate() -> Vec<NicInfo> {
+    /// 调用 GetAdaptersAddresses 并遍历「已启用、非回环、非隧道」的适配器。
+    fn visit_adapters(flags: u32, mut f: impl FnMut(&IP_ADAPTER_ADDRESSES_LH)) {
         let mut size: u32 = 16 * 1024;
         let mut buf: Vec<u64> = vec![0u64; 16 * 1024 / 8];
-        let mut raw: *mut IP_ADAPTER_ADDRESSES_LH = std::ptr::null_mut();
         for _ in 0..4 {
             let need = (size as usize).div_ceil(8);
             if buf.len() < need {
@@ -99,57 +99,62 @@ mod imp {
             let rc = unsafe {
                 GetAdaptersAddresses(
                     AF_INET as u32,
-                    GAA_FLAG_INCLUDE_GATEWAYS,
+                    flags,
                     std::ptr::null(),
                     buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
                     &mut size,
                 )
             };
             if rc == NO_ERROR {
-                raw = buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH;
-                break;
+                let mut cur = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+                while !cur.is_null() {
+                    // SAFETY: cur 来自系统填好的缓冲区链表。
+                    let a = unsafe { &*cur };
+                    cur = a.Next;
+                    if a.OperStatus != IfOperStatusUp {
+                        continue;
+                    }
+                    if a.IfType == IF_TYPE_SOFTWARE_LOOPBACK || a.IfType == IF_TYPE_TUNNEL {
+                        continue;
+                    }
+                    f(a);
+                }
+                return;
             }
             if rc != ERROR_BUFFER_OVERFLOW {
-                return Vec::new();
+                return;
             }
         }
-        if raw.is_null() {
-            return Vec::new();
-        }
+    }
 
+    /// 依次回调适配器上的所有 IPv4 单播地址（四个八位组）。
+    fn each_ipv4(a: &IP_ADAPTER_ADDRESSES_LH, mut f: impl FnMut([u8; 4])) {
+        let mut uni = a.FirstUnicastAddress;
+        while !uni.is_null() {
+            // SAFETY: uni 来自系统填好的单播地址链表。
+            let u = unsafe { &*uni };
+            uni = u.Next;
+            let sa = u.Address.lpSockaddr;
+            if sa.is_null() {
+                continue;
+            }
+            let sa = unsafe { &*(sa as *const SOCKADDR_IN) };
+            if sa.sin_family != AF_INET {
+                continue;
+            }
+            // SAFETY: AF_INET 时 S_un_b 有效。
+            let b = unsafe { sa.sin_addr.S_un.S_un_b };
+            f([b.s_b1, b.s_b2, b.s_b3, b.s_b4]);
+        }
+    }
+
+    pub(super) fn enumerate() -> Vec<NicInfo> {
         let best = default_if_index();
         let mut out: Vec<NicInfo> = Vec::new();
-        let mut cur = raw as *const IP_ADAPTER_ADDRESSES_LH;
-        while !cur.is_null() {
-            // SAFETY: cur 来自系统填好的缓冲区链表。
-            let a = unsafe { &*cur };
-            cur = a.Next;
-            if a.OperStatus != IfOperStatusUp {
-                continue;
-            }
-            if a.IfType == IF_TYPE_SOFTWARE_LOOPBACK || a.IfType == IF_TYPE_TUNNEL {
-                continue;
-            }
-
-            let mut octets: Option<[u8; 4]> = None;
-            let mut uni = a.FirstUnicastAddress;
-            while !uni.is_null() {
-                let u = unsafe { &*uni };
-                uni = u.Next;
-                let sa = u.Address.lpSockaddr;
-                if sa.is_null() {
-                    continue;
-                }
-                let sa = unsafe { &*(sa as *const SOCKADDR_IN) };
-                if sa.sin_family != AF_INET {
-                    continue;
-                }
-                // SAFETY: AF_INET 时 S_un_b 有效。
-                let b = unsafe { sa.sin_addr.S_un.S_un_b };
-                octets = Some([b.s_b1, b.s_b2, b.s_b3, b.s_b4]);
-                break;
-            }
-            let Some(oct) = octets else { continue };
+        visit_adapters(GAA_FLAG_INCLUDE_GATEWAYS, |a| {
+            let mut octets = None;
+            each_ipv4(a, |oct| octets = octets.or(Some(oct)));
+            let Some(oct) = octets else { return };
             let if_index = unsafe { a.Anonymous1.Anonymous.IfIndex };
             let name = wide_to_string(a.FriendlyName);
             let desc = wide_to_string(a.Description);
@@ -161,69 +166,18 @@ mod imp {
                 is_default: best == Some(if_index),
                 is_wireless,
             });
-        }
+        });
         out.sort_by_key(|n| (!n.is_default, n.if_index));
         out
     }
 
     pub(super) fn local_ipv4s() -> Vec<std::net::Ipv4Addr> {
         let mut out = Vec::new();
-        let mut size: u32 = 16 * 1024;
-        let mut buf: Vec<u64> = vec![0u64; 16 * 1024 / 8];
-        let mut raw: *mut IP_ADAPTER_ADDRESSES_LH = std::ptr::null_mut();
-        for _ in 0..4 {
-            let need = (size as usize).div_ceil(8);
-            if buf.len() < need {
-                buf.resize(need, 0);
-            }
-            buf.fill(0);
-            let rc = unsafe {
-                GetAdaptersAddresses(
-                    AF_INET as u32,
-                    0,
-                    std::ptr::null(),
-                    buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
-                    &mut size,
-                )
-            };
-            if rc == NO_ERROR {
-                raw = buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH;
-                break;
-            }
-            if rc != ERROR_BUFFER_OVERFLOW {
-                return out;
-            }
-        }
-        if raw.is_null() {
-            return out;
-        }
-        let mut cur = raw as *const IP_ADAPTER_ADDRESSES_LH;
-        while !cur.is_null() {
-            // SAFETY: cur 来自系统填好的缓冲区链表。
-            let a = unsafe { &*cur };
-            cur = a.Next;
-            if a.OperStatus != IfOperStatusUp {
-                continue;
-            }
-            if a.IfType == IF_TYPE_SOFTWARE_LOOPBACK || a.IfType == IF_TYPE_TUNNEL {
-                continue;
-            }
-            let mut uni = a.FirstUnicastAddress;
-            while !uni.is_null() {
-                let u = unsafe { &*uni };
-                uni = u.Next;
-                let sa = u.Address.lpSockaddr;
-                if sa.is_null() {
-                    continue;
-                }
-                let sa = unsafe { &*(sa as *const SOCKADDR_IN) };
-                if sa.sin_family != AF_INET {
-                    continue;
-                }
-                let b = unsafe { sa.sin_addr.S_un.S_un_b };
-                out.push(std::net::Ipv4Addr::new(b.s_b1, b.s_b2, b.s_b3, b.s_b4));
-            }
-        }
+        visit_adapters(0, |a| {
+            each_ipv4(a, |oct| {
+                out.push(std::net::Ipv4Addr::new(oct[0], oct[1], oct[2], oct[3]));
+            });
+        });
         out
     }
 }

@@ -23,7 +23,6 @@ pub(super) struct PingFx {
     pub(super) row: Option<Instant>,
     pub(super) kind: PingKind,
     pub(super) flies: Vec<TimeoutFly>,
-    pub(super) generation: u64,
     last_fx: Option<Instant>,
 }
 
@@ -35,7 +34,6 @@ impl PingFx {
             row: None,
             kind: PingKind::Timeout,
             flies: Vec::new(),
-            generation: 0,
             last_fx: None,
         }
     }
@@ -63,7 +61,6 @@ impl PingFx {
     }
 
     pub(super) fn kill(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
         self.hit = None;
         self.ambient = None;
         self.row = None;

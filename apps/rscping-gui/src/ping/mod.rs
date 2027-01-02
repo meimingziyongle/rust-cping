@@ -7,13 +7,14 @@ mod manager;
 pub(crate) use manager::PingWindowManager;
 
 use crate::runtime;
+use crate::util::{now_millis, utc_clock_millis};
 use fx::PingFx;
 use rscping_core::{ProbeBackend, ProbeOutcome, Tier, TierRules};
 use std::collections::VecDeque;
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 /// 动画活动时钟：记录最近一次探测事件的时间，供后台重绘线程判断动画是否活跃。
@@ -228,55 +229,47 @@ impl PingWindow {
         self.spawn_run();
     }
 
-    /// 导出 CSV；成功时返回文件路径（调用方复制到剪贴板），失败时错误写入 notice。
-    pub(crate) fn export_csv(&mut self) -> Option<String> {
-        let mut out = String::from("seq,timestamp,status,rtt_ms,ttl\n");
-        for r in &self.records {
-            let status = if r.rtt_ms.is_some() { "alive" } else { "timeout" };
-            let rtt = r.rtt_ms.map(|v| v.to_string()).unwrap_or_default();
-            let ttl = r.ttl.map(|v| v.to_string()).unwrap_or_default();
-            out.push_str(&format!("{},{},{},{},{}\n", r.seq, r.stamp, status, rtt, ttl));
-        }
-        let path = format!("rscping-{}-{}.csv", self.addr, now_millis());
+    /// 导出记录为 CSV / JSON；成功时返回文件路径（调用方复制到剪贴板），失败时错误写入 notice。
+    pub(crate) fn export(&mut self, json: bool) -> Option<String> {
+        let fmt = if json { "JSON" } else { "CSV" };
+        let out = if json {
+            let mut out = String::from("[\n");
+            let len = self.records.len();
+            for (i, r) in self.records.iter().enumerate() {
+                let sep = if i + 1 == len { "\n" } else { ",\n" };
+                out.push_str(&format!(
+                    "  {{\"seq\":{},\"timestamp\":\"{}\",\"status\":\"{}\",\"rtt_ms\":{},\"ttl\":{}}}{sep}",
+                    r.seq,
+                    r.stamp,
+                    if r.rtt_ms.is_some() { "alive" } else { "timeout" },
+                    r.rtt_ms.map(|v| v.to_string()).unwrap_or_else(|| "null".into()),
+                    r.ttl.map(|v| v.to_string()).unwrap_or_else(|| "null".into()),
+                ));
+            }
+            out.push_str("]\n");
+            out
+        } else {
+            let mut out = String::from("seq,timestamp,status,rtt_ms,ttl\n");
+            for r in &self.records {
+                out.push_str(&format!(
+                    "{},{},{},{},{}\n",
+                    r.seq,
+                    r.stamp,
+                    if r.rtt_ms.is_some() { "alive" } else { "timeout" },
+                    r.rtt_ms.map(|v| v.to_string()).unwrap_or_default(),
+                    r.ttl.map(|v| v.to_string()).unwrap_or_default(),
+                ));
+            }
+            out
+        };
+        let path = format!("rscping-{}-{}.{}", self.addr, now_millis(), if json { "json" } else { "csv" });
         match std::fs::write(&path, out) {
             Ok(()) => {
-                self.notice = Some(format!("已导出 {}（路径已复制）", path));
+                self.notice = Some(format!("已导出 {fmt}（路径已复制）"));
                 Some(path)
             }
             Err(e) => {
-                self.notice = Some(format!("导出 CSV 失败：{}", e));
-                None
-            }
-        }
-    }
-
-    /// 导出 JSON；成功时返回文件路径（调用方复制到剪贴板），失败时错误写入 notice。
-    pub(crate) fn export_json(&mut self) -> Option<String> {
-        let mut out = String::from("[\n");
-        let len = self.records.len();
-        for (i, r) in self.records.iter().enumerate() {
-            let status = if r.rtt_ms.is_some() { "alive" } else { "timeout" };
-            let rtt = r.rtt_ms.map(|v| v.to_string()).unwrap_or_else(|| "null".into());
-            let ttl = r.ttl.map(|v| v.to_string()).unwrap_or_else(|| "null".into());
-            out.push_str(&format!(
-                "  {{\"seq\":{},\"timestamp\":\"{}\",\"status\":\"{}\",\"rtt_ms\":{},\"ttl\":{}}}{}",
-                r.seq,
-                r.stamp,
-                status,
-                rtt,
-                ttl,
-                if i + 1 == len { "\n" } else { ",\n" },
-            ));
-        }
-        out.push_str("]\n");
-        let path = format!("rscping-{}-{}.json", self.addr, now_millis());
-        match std::fs::write(&path, out) {
-            Ok(()) => {
-                self.notice = Some(format!("已导出 {}（路径已复制）", path));
-                Some(path)
-            }
-            Err(e) => {
-                self.notice = Some(format!("导出 JSON 失败：{}", e));
+                self.notice = Some(format!("导出 {fmt} 失败：{e}"));
                 None
             }
         }
@@ -382,7 +375,7 @@ impl PingWindow {
 
                 let event = PingEvent {
                     seq,
-                    stamp: now_stamp(),
+                    stamp: utc_clock_millis(),
                     outcome,
                     ttl: request_ttl,
                 };
@@ -481,15 +474,12 @@ impl PingWindow {
         self.min_window = u64::MAX;
         self.max_window = 0;
 
-        for rec in &self.records {
-            self.bucket_counts[bucket_index(rec.rtt_ms)] += 1;
-            if let Some(ms) = rec.rtt_ms {
-                self.recv_window += 1;
-                self.sum_window += ms;
-                self.min_window = self.min_window.min(ms);
-                self.max_window = self.max_window.max(ms);
-            }
+        // 借出记录队列，避免同时可变借用 self.records 与 self 的统计字段。
+        let records = std::mem::take(&mut self.records);
+        for rec in &records {
+            self.add_window(rec);
         }
+        self.records = records;
     }
 }
 
@@ -511,23 +501,6 @@ fn bucket_index(rtt_ms: Option<u64>) -> usize {
         Some(v) if v < 150 => 3,
         Some(_) => 4,
     }
-}
-
-fn now_millis() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-}
-
-/// UTC 时间戳，格式 HH:MM:SS.mmm。不引入时间格式化依赖。
-fn now_stamp() -> String {
-    let ms = now_millis() % (24 * 60 * 60 * 1000);
-    let h = ms / 3_600_000;
-    let m = (ms % 3_600_000) / 60_000;
-    let s = (ms % 60_000) / 1000;
-    let milli = ms % 1000;
-    format!("{:02}:{:02}:{:02}.{:03}", h, m, s, milli)
 }
 
 #[cfg(test)]

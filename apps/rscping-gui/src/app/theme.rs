@@ -7,81 +7,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-// ---------- 日间色板 ----------
-const L_WIN: Color32 = Color32::from_rgb(255, 255, 255);
-const L_BOARD: Color32 = Color32::from_rgb(246, 248, 251);
-const L_LINE: Color32 = Color32::from_rgb(226, 232, 240);
-const L_INPUT: Color32 = Color32::from_rgb(243, 245, 249);
-const L_INPUT_HOVER: Color32 = Color32::from_rgb(233, 238, 245);
-const L_WIDGET_BORDER: Color32 = Color32::from_rgb(203, 213, 225);
-const L_WIDGET_BORDER_HOVER: Color32 = Color32::from_rgb(148, 163, 184);
-const L_DIALOG: Color32 = Color32::from_rgb(255, 255, 255);
-const L_MENU_HOVER: Color32 = Color32::from_rgb(238, 243, 249);
-const L_TOAST_BG: Color32 = Color32::from_rgb(31, 41, 55);
-const L_TOAST_BORDER: Color32 = Color32::from_rgb(51, 65, 85);
-const L_TOAST_TEXT: Color32 = Color32::from_rgb(248, 250, 252);
-const L_TEXT: Color32 = Color32::from_rgb(30, 41, 59);
-const L_TEXT_SOFT: Color32 = Color32::from_rgb(51, 65, 85);
-const L_TEXT_SOFT2: Color32 = Color32::from_rgb(71, 85, 105);
-const L_DIM: Color32 = Color32::from_rgb(100, 116, 139);
-const L_DIM2: Color32 = Color32::from_rgb(148, 163, 184);
-const L_FAST: Color32 = Color32::from_rgb(22, 163, 74);
-const L_MED: Color32 = Color32::from_rgb(245, 158, 11);
-const L_SLOW: Color32 = Color32::from_rgb(124, 92, 240);
-const L_NORE: Color32 = Color32::from_rgb(229, 235, 242);
-const L_NORE_FG: Color32 = Color32::from_rgb(122, 136, 154);
-const L_WIRE: Color32 = Color32::from_rgb(37, 99, 235);
-const L_WIRE_ON_BG: Color32 = Color32::from_rgb(232, 240, 254);
-const L_WIRE_ON_BORDER: Color32 = Color32::from_rgb(147, 180, 245);
-const L_PRIMARY_FG: Color32 = Color32::from_rgb(4, 31, 17);
-const L_WARN: Color32 = Color32::from_rgb(220, 38, 38);
-const L_FAST_FG: Color32 = Color32::from_rgb(4, 39, 22);
-const L_MED_FG: Color32 = Color32::from_rgb(58, 36, 0);
-const L_SLOW_FG: Color32 = Color32::from_rgb(22, 10, 64);
-const L_LEGEND_NORE: Color32 = Color32::from_rgb(148, 163, 184);
-const L_ACTIVE_FILL: Color32 = Color32::from_rgb(220, 247, 232);
-const L_LOCAL: Color32 = Color32::from_rgb(37, 99, 235);
-// 连续 Ping 键帽风：键帽亮面 / 键帽暗面（投影色在 getter 中内联，需运行时构造）
-const L_KEY_HI: Color32 = Color32::from_rgb(248, 251, 250);
-const L_KEY_LO: Color32 = Color32::from_rgb(226, 235, 231);
-
-// ---------- 夜间色板（沿用原 v4 深色） ----------
-const D_WIN: Color32 = Color32::from_rgb(12, 18, 25);
-const D_BOARD: Color32 = Color32::from_rgb(8, 13, 19);
-const D_LINE: Color32 = Color32::from_rgb(26, 37, 50);
-const D_INPUT: Color32 = Color32::from_rgb(10, 16, 23);
-const D_INPUT_HOVER: Color32 = Color32::from_rgb(15, 23, 33);
-const D_WIDGET_BORDER: Color32 = Color32::from_rgb(30, 42, 57);
-const D_WIDGET_BORDER_HOVER: Color32 = Color32::from_rgb(47, 66, 86);
-const D_DIALOG: Color32 = Color32::from_rgb(13, 20, 28);
-const D_MENU_HOVER: Color32 = Color32::from_rgb(22, 32, 44);
-const D_TOAST_BG: Color32 = Color32::from_rgb(22, 32, 44);
-const D_TOAST_BORDER: Color32 = Color32::from_rgb(38, 56, 74);
-const D_TOAST_TEXT: Color32 = Color32::from_rgb(201, 214, 227);
-const D_TEXT: Color32 = Color32::from_rgb(201, 214, 227);
-const D_TEXT_SOFT: Color32 = Color32::from_rgb(185, 198, 212);
-const D_TEXT_SOFT2: Color32 = Color32::from_rgb(159, 179, 200);
-const D_DIM: Color32 = Color32::from_rgb(93, 111, 130);
-const D_DIM2: Color32 = Color32::from_rgb(107, 124, 144);
-const D_FAST: Color32 = Color32::from_rgb(31, 214, 127);
-const D_MED: Color32 = Color32::from_rgb(242, 185, 59);
-const D_SLOW: Color32 = Color32::from_rgb(138, 114, 240);
-const D_NORE: Color32 = Color32::from_rgb(27, 37, 49);
-const D_NORE_FG: Color32 = Color32::from_rgb(77, 93, 112);
-const D_WIRE: Color32 = Color32::from_rgb(59, 130, 246);
-const D_WIRE_ON_BG: Color32 = Color32::from_rgb(14, 27, 44);
-const D_WIRE_ON_BORDER: Color32 = Color32::from_rgb(38, 77, 134);
-const D_PRIMARY_FG: Color32 = Color32::from_rgb(4, 23, 13);
-const D_WARN: Color32 = Color32::from_rgb(248, 113, 113);
-const D_FAST_FG: Color32 = Color32::from_rgb(4, 23, 13);
-const D_MED_FG: Color32 = Color32::from_rgb(28, 20, 0);
-const D_SLOW_FG: Color32 = Color32::from_rgb(11, 7, 32);
-const D_LEGEND_NORE: Color32 = Color32::from_rgb(74, 90, 108);
-const D_ACTIVE_FILL: Color32 = Color32::from_rgb(18, 50, 34);
-const D_LOCAL: Color32 = Color32::from_rgb(96, 165, 250);
-const D_KEY_HI: Color32 = Color32::from_rgb(40, 58, 82);
-const D_KEY_LO: Color32 = Color32::from_rgb(24, 37, 57);
-
 static DARK: AtomicBool = AtomicBool::new(false);
 static FONTS_INSTALLED: AtomicBool = AtomicBool::new(false);
 
@@ -91,6 +16,87 @@ pub(crate) fn is_dark() -> bool {
 
 pub(crate) fn set_dark(dark: bool) {
     DARK.store(dark, Ordering::Relaxed);
+}
+
+/// 日间 / 夜间成对色板：一处声明同时生成取色函数，按当前主题二选一。
+macro_rules! palette {
+    ($( $(#[$doc:meta])* $name:ident: $light:expr => $dark:expr; )*) => {
+        $(
+            $(#[$doc])*
+            pub(crate) fn $name() -> Color32 {
+                pick($light, $dark)
+            }
+        )*
+    };
+}
+
+macro_rules! rgb {
+    ($($v:expr),+) => {
+        Color32::from_rgb($($v),+)
+    };
+}
+
+palette! {
+    c_win: rgb!(255, 255, 255) => rgb!(12, 18, 25);
+    c_board: rgb!(246, 248, 251) => rgb!(8, 13, 19);
+    c_line: rgb!(226, 232, 240) => rgb!(26, 37, 50);
+    c_input: rgb!(243, 245, 249) => rgb!(10, 16, 23);
+    c_input_hover: rgb!(233, 238, 245) => rgb!(15, 23, 33);
+    c_widget_border: rgb!(203, 213, 225) => rgb!(30, 42, 57);
+    c_widget_border_hover: rgb!(148, 163, 184) => rgb!(47, 66, 86);
+    c_dialog: rgb!(255, 255, 255) => rgb!(13, 20, 28);
+    c_menu_hover: rgb!(238, 243, 249) => rgb!(22, 32, 44);
+    c_toast_bg: rgb!(31, 41, 55) => rgb!(22, 32, 44);
+    c_toast_border: rgb!(51, 65, 85) => rgb!(38, 56, 74);
+    c_toast_text: rgb!(248, 250, 252) => rgb!(201, 214, 227);
+    c_text: rgb!(30, 41, 59) => rgb!(201, 214, 227);
+    c_text_soft: rgb!(51, 65, 85) => rgb!(185, 198, 212);
+    c_text_soft2: rgb!(71, 85, 105) => rgb!(159, 179, 200);
+    c_dim: rgb!(100, 116, 139) => rgb!(93, 111, 130);
+    c_dim2: rgb!(148, 163, 184) => rgb!(107, 124, 144);
+    c_fast: rgb!(22, 163, 74) => rgb!(31, 214, 127);
+    c_med: rgb!(245, 158, 11) => rgb!(242, 185, 59);
+    c_slow: rgb!(124, 92, 240) => rgb!(138, 114, 240);
+    c_fast_fg: rgb!(4, 39, 22) => rgb!(4, 23, 13);
+    c_med_fg: rgb!(58, 36, 0) => rgb!(28, 20, 0);
+    c_slow_fg: rgb!(22, 10, 64) => rgb!(11, 7, 32);
+    c_nore: rgb!(229, 235, 242) => rgb!(27, 37, 49);
+    c_nore_fg: rgb!(122, 136, 154) => rgb!(77, 93, 112);
+    c_wire: rgb!(37, 99, 235) => rgb!(59, 130, 246);
+    c_wire_on_bg: rgb!(232, 240, 254) => rgb!(14, 27, 44);
+    c_wire_on_border: rgb!(147, 180, 245) => rgb!(38, 77, 134);
+    c_primary_fg: rgb!(4, 31, 17) => rgb!(4, 23, 13);
+    c_warn: rgb!(220, 38, 38) => rgb!(248, 113, 113);
+    c_legend_nore: rgb!(148, 163, 184) => rgb!(74, 90, 108);
+    c_active_fill: rgb!(220, 247, 232) => rgb!(18, 50, 34);
+    c_local: rgb!(37, 99, 235) => rgb!(96, 165, 250);
+    /// 服务标识外圈描边色（浅色白 / 深色浅蓝白），在彩色格子上都清晰。
+    c_bubble: rgb!(255, 255, 255) => rgb!(226, 236, 250);
+    /// 服务标识主色（青绿）：与蓝「本机 IP」角标区分开。
+    c_service: rgb!(13, 148, 136) => rgb!(45, 212, 191);
+    /// 连续 Ping 键帽风：键帽亮面 / 键帽暗面。
+    c_key_hi: rgb!(248, 251, 250) => rgb!(40, 58, 82);
+    c_key_lo: rgb!(226, 235, 231) => rgb!(24, 37, 57);
+    /// 空闲格子 / 未激活键帽底色。
+    c_idle_bg: rgb!(238, 242, 247) => rgb!(16, 25, 35);
+    // ---------- 单元格底色（对齐 v4 预览的 data-kind） ----------
+    c_dis_bg: rgb!(236, 241, 246) => rgb!(11, 17, 24);
+    c_dis_fg: rgb!(176, 188, 203) => rgb!(36, 49, 65);
+    c_dis_stripe_a: rgb!(234, 239, 245) => rgb!(11, 17, 24);
+    c_dis_stripe_b: rgb!(246, 249, 252) => rgb!(14, 21, 29);
+    c_dis_glow: rgb!(208, 218, 230) => rgb!(36, 49, 65);
+    c_idle_fg: rgb!(124, 139, 160) => rgb!(58, 74, 92);
+    c_idle_glow: rgb!(190, 202, 218) => rgb!(49, 65, 79);
+    c_scan_a: rgb!(219, 234, 254) => rgb!(13, 39, 57);
+    c_scan_b: rgb!(147, 197, 253) => rgb!(21, 72, 102);
+    c_scan_fg: rgb!(29, 78, 216) => rgb!(156, 199, 232);
+    c_scan_glow: rgb!(96, 165, 250) => rgb!(58, 144, 208);
+    c_suspect_bg: rgb!(224, 100, 30) => rgb!(230, 100, 30);
+    c_suspect_fg: rgb!(34, 14, 0) => rgb!(16, 8, 0);
+}
+
+fn pick(light: Color32, dark: Color32) -> Color32 {
+    if is_dark() { dark } else { light }
 }
 
 /// 读取 Windows 应用主题：`AppsUseLightTheme == 0` 表示深色。
@@ -126,64 +132,12 @@ pub(crate) fn system_prefers_dark() -> Option<bool> {
     None
 }
 
-fn pick(light: Color32, dark: Color32) -> Color32 {
-    if is_dark() { dark } else { light }
-}
-
-pub(crate) fn c_win() -> Color32 { pick(L_WIN, D_WIN) }
-pub(crate) fn c_board() -> Color32 { pick(L_BOARD, D_BOARD) }
-pub(crate) fn c_line() -> Color32 { pick(L_LINE, D_LINE) }
-pub(crate) fn c_input() -> Color32 { pick(L_INPUT, D_INPUT) }
-pub(crate) fn c_input_hover() -> Color32 { pick(L_INPUT_HOVER, D_INPUT_HOVER) }
-pub(crate) fn c_widget_border() -> Color32 { pick(L_WIDGET_BORDER, D_WIDGET_BORDER) }
-pub(crate) fn c_widget_border_hover() -> Color32 { pick(L_WIDGET_BORDER_HOVER, D_WIDGET_BORDER_HOVER) }
-pub(crate) fn c_dialog() -> Color32 { pick(L_DIALOG, D_DIALOG) }
-pub(crate) fn c_menu_hover() -> Color32 { pick(L_MENU_HOVER, D_MENU_HOVER) }
-pub(crate) fn c_toast_bg() -> Color32 { pick(L_TOAST_BG, D_TOAST_BG) }
-pub(crate) fn c_toast_border() -> Color32 { pick(L_TOAST_BORDER, D_TOAST_BORDER) }
-pub(crate) fn c_toast_text() -> Color32 { pick(L_TOAST_TEXT, D_TOAST_TEXT) }
-pub(crate) fn c_text() -> Color32 { pick(L_TEXT, D_TEXT) }
-pub(crate) fn c_text_soft() -> Color32 { pick(L_TEXT_SOFT, D_TEXT_SOFT) }
-pub(crate) fn c_text_soft2() -> Color32 { pick(L_TEXT_SOFT2, D_TEXT_SOFT2) }
-pub(crate) fn c_dim() -> Color32 { pick(L_DIM, D_DIM) }
-pub(crate) fn c_dim2() -> Color32 { pick(L_DIM2, D_DIM2) }
-pub(crate) fn c_fast() -> Color32 { pick(L_FAST, D_FAST) }
-pub(crate) fn c_med() -> Color32 { pick(L_MED, D_MED) }
-pub(crate) fn c_slow() -> Color32 { pick(L_SLOW, D_SLOW) }
-pub(crate) fn c_nore_fg() -> Color32 { pick(L_NORE_FG, D_NORE_FG) }
-pub(crate) fn c_wire() -> Color32 { pick(L_WIRE, D_WIRE) }
-pub(crate) fn c_wire_on_bg() -> Color32 { pick(L_WIRE_ON_BG, D_WIRE_ON_BG) }
-pub(crate) fn c_wire_on_border() -> Color32 { pick(L_WIRE_ON_BORDER, D_WIRE_ON_BORDER) }
-pub(crate) fn c_primary_fg() -> Color32 { pick(L_PRIMARY_FG, D_PRIMARY_FG) }
-pub(crate) fn c_warn() -> Color32 { pick(L_WARN, D_WARN) }
-pub(crate) fn c_legend_nore() -> Color32 { pick(L_LEGEND_NORE, D_LEGEND_NORE) }
-pub(crate) fn c_active_fill() -> Color32 { pick(L_ACTIVE_FILL, D_ACTIVE_FILL) }
-pub(crate) fn c_local() -> Color32 { pick(L_LOCAL, D_LOCAL) }
-/// 服务标识外圈描边色（浅色白 / 深色浅蓝白），在彩色格子上都清晰。
-pub(crate) fn c_bubble() -> Color32 {
-    pick(
-        Color32::from_rgb(255, 255, 255),
-        Color32::from_rgb(226, 236, 250),
-    )
-}
-
-/// 服务标识主色（青绿）：与蓝「本机 IP」角标区分开。
-pub(crate) fn c_service() -> Color32 {
-    pick(
-        Color32::from_rgb(13, 148, 136),
-        Color32::from_rgb(45, 212, 191),
-    )
-}
-pub(crate) fn c_key_hi() -> Color32 { pick(L_KEY_HI, D_KEY_HI) }
-pub(crate) fn c_key_lo() -> Color32 { pick(L_KEY_LO, D_KEY_LO) }
 pub(crate) fn c_key_shadow() -> Color32 {
     pick(
         Color32::from_rgba_unmultiplied(45, 65, 80, 56),
         Color32::from_rgba_unmultiplied(0, 0, 0, 140),
     )
 }
-
-pub(crate) fn c_idle_bg() -> Color32 { pick(Color32::from_rgb(238, 242, 247), Color32::from_rgb(16, 25, 35)) }
 
 pub(crate) fn c_row_flash() -> Color32 {
     if is_dark() {
@@ -192,7 +146,6 @@ pub(crate) fn c_row_flash() -> Color32 {
         Color32::from_rgba_unmultiplied(59, 130, 246, 22)
     }
 }
-
 
 /// 单元格的最终绘制样式（已叠加高亮态）。
 #[derive(Debug, Clone, Copy)]
@@ -204,6 +157,23 @@ pub(super) struct CellStyle {
     /// 0 / 255 的斜纹双色。
     pub stripes: Option<(Color32, Color32)>,
     pub glow: Color32,
+}
+
+impl CellStyle {
+    /// 无描边纯色格，`glow` 为悬停光晕色。
+    fn plain(bg: Color32, fg: Color32, glow: Color32) -> Self {
+        Self { bg, fg, inset: None, stripes: None, glow }
+    }
+
+    /// 底色同时作为光晕色（在线三档与异常格）。
+    fn same_glow(bg: Color32, fg: Color32) -> Self {
+        Self::plain(bg, fg, bg)
+    }
+
+    /// 带内描边的高亮格（异常 / 离线时使用），光晕沿用原样式的 `glow`。
+    fn outlined(bg: Color32, fg: Color32, inset: Color32, glow: Color32) -> Self {
+        Self { bg, fg, inset: Some(inset), stripes: None, glow }
+    }
 }
 
 pub(super) fn palette() -> [Color32; 4] {
@@ -220,10 +190,6 @@ fn blend_over(fg: Color32, bg: Color32, a: f32) -> Color32 {
 
 /// 按 t 在两个颜色之间线性插值（t=0 取 a，t=1 取 b）。
 pub(super) fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
-    lerp_color(a, b, t)
-}
-
-fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let x = a.to_array();
     let y = b.to_array();
@@ -231,169 +197,63 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(m(0), m(1), m(2))
 }
 
-fn base_style_light(kind: Kind, time: f64) -> CellStyle {
+fn base_style(kind: Kind, time: f64) -> CellStyle {
     match kind {
         Kind::Dis => CellStyle {
-            bg: Color32::from_rgb(236, 241, 246),
-            fg: Color32::from_rgb(176, 188, 203),
+            bg: c_dis_bg(),
+            fg: c_dis_fg(),
             inset: None,
-            stripes: Some((Color32::from_rgb(234, 239, 245), Color32::from_rgb(246, 249, 252))),
-            glow: Color32::from_rgb(208, 218, 230),
+            stripes: Some((c_dis_stripe_a(), c_dis_stripe_b())),
+            glow: c_dis_glow(),
         },
-        Kind::Idle => CellStyle {
-            bg: Color32::from_rgb(238, 242, 247),
-            fg: Color32::from_rgb(124, 139, 160),
-            inset: None,
-            stripes: None,
-            glow: Color32::from_rgb(190, 202, 218),
-        },
+        Kind::Idle => CellStyle::plain(c_idle_bg(), c_idle_fg(), c_idle_glow()),
         Kind::Scan => {
             let wave = 0.5 + 0.5 * (time * std::f64::consts::TAU / 0.85).sin() as f32;
             CellStyle {
-                bg: lerp_color(
-                    Color32::from_rgb(219, 234, 254),
-                    Color32::from_rgb(147, 197, 253),
-                    wave,
-                ),
-                fg: Color32::from_rgb(29, 78, 216),
+                bg: blend(c_scan_a(), c_scan_b(), wave),
+                fg: c_scan_fg(),
                 inset: None,
                 stripes: None,
-                glow: Color32::from_rgb(96, 165, 250),
+                glow: c_scan_glow(),
             }
         }
-        Kind::Fast => CellStyle {
-            bg: L_FAST,
-            fg: L_FAST_FG,
-            inset: None,
-            stripes: None,
-            glow: L_FAST,
-        },
-        Kind::Medium => CellStyle {
-            bg: L_MED,
-            fg: L_MED_FG,
-            inset: None,
-            stripes: None,
-            glow: L_MED,
-        },
-        Kind::Slow => CellStyle {
-            bg: L_SLOW,
-            fg: L_SLOW_FG,
-            inset: None,
-            stripes: None,
-            glow: L_SLOW,
-        },
-        Kind::NoReply => CellStyle {
-            bg: L_NORE,
-            fg: L_NORE_FG,
-            inset: None,
-            stripes: None,
-            glow: Color32::from_rgb(148, 163, 184),
-        },
-        Kind::Suspect => CellStyle {
-            bg: Color32::from_rgb(224, 100, 30),
-            fg: Color32::from_rgb(34, 14, 0),
-            inset: None,
-            stripes: None,
-            glow: Color32::from_rgb(224, 100, 30),
-        },
-    }
-}
-
-fn base_style_dark(kind: Kind, time: f64) -> CellStyle {
-    match kind {
-        Kind::Dis => CellStyle {
-            bg: Color32::from_rgb(11, 17, 24),
-            fg: Color32::from_rgb(36, 49, 65),
-            inset: None,
-            stripes: Some((Color32::from_rgb(11, 17, 24), Color32::from_rgb(14, 21, 29))),
-            glow: Color32::from_rgb(36, 49, 65),
-        },
-        Kind::Idle => CellStyle {
-            bg: Color32::from_rgb(16, 25, 35),
-            fg: Color32::from_rgb(58, 74, 92),
-            inset: None,
-            stripes: None,
-            glow: Color32::from_rgb(49, 65, 79),
-        },
-        Kind::Scan => {
-            let wave = 0.5 + 0.5 * (time * std::f64::consts::TAU / 0.85).sin() as f32;
-            CellStyle {
-                bg: lerp_color(
-                    Color32::from_rgb(13, 39, 57),
-                    Color32::from_rgb(21, 72, 102),
-                    wave,
-                ),
-                fg: Color32::from_rgb(156, 199, 232),
-                inset: None,
-                stripes: None,
-                glow: Color32::from_rgb(58, 144, 208),
-            }
-        }
-        Kind::Fast => CellStyle {
-            bg: D_FAST,
-            fg: D_FAST_FG,
-            inset: None,
-            stripes: None,
-            glow: D_FAST,
-        },
-        Kind::Medium => CellStyle {
-            bg: D_MED,
-            fg: D_MED_FG,
-            inset: None,
-            stripes: None,
-            glow: D_MED,
-        },
-        Kind::Slow => CellStyle {
-            bg: D_SLOW,
-            fg: D_SLOW_FG,
-            inset: None,
-            stripes: None,
-            glow: D_SLOW,
-        },
-        Kind::NoReply => CellStyle {
-            bg: D_NORE,
-            fg: D_NORE_FG,
-            inset: None,
-            stripes: None,
-            glow: Color32::from_rgb(74, 90, 108),
-        },
-        Kind::Suspect => CellStyle {
-            bg: Color32::from_rgb(230, 100, 30),
-            fg: Color32::from_rgb(16, 8, 0),
-            inset: None,
-            stripes: None,
-            glow: Color32::from_rgb(230, 100, 30),
-        },
+        Kind::Fast => CellStyle::same_glow(c_fast(), c_fast_fg()),
+        Kind::Medium => CellStyle::same_glow(c_med(), c_med_fg()),
+        Kind::Slow => CellStyle::same_glow(c_slow(), c_slow_fg()),
+        Kind::NoReply => CellStyle::plain(c_nore(), c_nore_fg(), c_legend_nore()),
+        Kind::Suspect => CellStyle::same_glow(c_suspect_bg(), c_suspect_fg()),
     }
 }
 
 fn dim_style(glow: Color32) -> CellStyle {
-    if is_dark() {
-        CellStyle {
-            bg: blend_over(Color32::from_rgb(12, 19, 27), D_BOARD, 0.55),
-            fg: blend_over(Color32::from_rgb(38, 50, 64), D_BOARD, 0.55),
-            inset: None,
-            stripes: None,
-            glow,
-        }
+    let board = c_board();
+    let (bg, fg) = if is_dark() {
+        (Color32::from_rgb(12, 19, 27), Color32::from_rgb(38, 50, 64))
     } else {
-        CellStyle {
-            bg: blend_over(Color32::from_rgb(241, 244, 249), L_BOARD, 0.55),
-            fg: blend_over(Color32::from_rgb(186, 197, 212), L_BOARD, 0.55),
-            inset: None,
-            stripes: None,
-            glow,
-        }
+        (Color32::from_rgb(241, 244, 249), Color32::from_rgb(186, 197, 212))
+    };
+    CellStyle {
+        bg: blend_over(bg, board, 0.55),
+        fg: blend_over(fg, board, 0.55),
+        inset: None,
+        stripes: None,
+        glow,
     }
+}
+
+/// 无响应格在高亮（离线 / 异常）态下的描边样式。
+fn nore_outlined(glow: Color32) -> CellStyle {
+    CellStyle::outlined(
+        pick(rgb!(205, 216, 230), rgb!(34, 48, 62)),
+        pick(rgb!(51, 65, 85), rgb!(159, 179, 200)),
+        pick(rgb!(148, 163, 184), rgb!(59, 77, 96)),
+        glow,
+    )
 }
 
 /// 按高亮状态（对齐预览的 data-hl 规则）计算最终样式。
 pub(super) fn cell_style(kind: Kind, hl: Highlight, time: f64) -> CellStyle {
-    let base = if is_dark() {
-        base_style_dark(kind, time)
-    } else {
-        base_style_light(kind, time)
-    };
+    let base = base_style(kind, time);
     match hl {
         Highlight::None => base,
         Highlight::Online => match kind {
@@ -401,124 +261,47 @@ pub(super) fn cell_style(kind: Kind, hl: Highlight, time: f64) -> CellStyle {
             _ => dim_style(base.glow),
         },
         Highlight::Offline => match kind {
-            Kind::NoReply => {
-                if is_dark() {
-                    CellStyle {
-                        bg: Color32::from_rgb(34, 48, 62),
-                        fg: Color32::from_rgb(159, 179, 200),
-                        inset: Some(Color32::from_rgb(59, 77, 96)),
-                        stripes: None,
-                        glow: base.glow,
-                    }
-                } else {
-                    CellStyle {
-                        bg: Color32::from_rgb(205, 216, 230),
-                        fg: Color32::from_rgb(51, 65, 85),
-                        inset: Some(Color32::from_rgb(148, 163, 184)),
-                        stripes: None,
-                        glow: base.glow,
-                    }
-                }
-            }
+            Kind::NoReply => nore_outlined(base.glow),
             _ => dim_style(base.glow),
         },
         Highlight::Abnormal => {
-            if is_dark() {
-                match kind {
-                    Kind::Dis => CellStyle {
-                        bg: Color32::from_rgb(20, 29, 39),
-                        fg: Color32::from_rgb(61, 75, 92),
-                        inset: Some(Color32::from_rgb(43, 58, 76)),
-                        stripes: Some((
-                            Color32::from_rgb(20, 29, 39),
-                            Color32::from_rgb(24, 34, 46),
-                        )),
-                        glow: base.glow,
-                    },
-                    Kind::Fast => CellStyle {
-                        bg: Color32::from_rgb(18, 42, 32),
-                        fg: Color32::from_rgb(78, 143, 111),
-                        inset: Some(Color32::from_rgb(36, 82, 60)),
-                        stripes: None,
-                        glow: base.glow,
-                    },
-                    Kind::Medium => CellStyle {
-                        bg: Color32::from_rgb(74, 58, 22),
-                        fg: D_MED,
-                        inset: Some(Color32::from_rgb(107, 84, 36)),
-                        stripes: None,
-                        glow: base.glow,
-                    },
-                    Kind::Slow => CellStyle {
-                        bg: Color32::from_rgb(51, 43, 85),
-                        fg: Color32::from_rgb(168, 145, 245),
-                        inset: Some(Color32::from_rgb(81, 68, 133)),
-                        stripes: None,
-                        glow: base.glow,
-                    },
-                    Kind::NoReply => CellStyle {
-                        bg: Color32::from_rgb(34, 48, 62),
-                        fg: Color32::from_rgb(159, 179, 200),
-                        inset: Some(Color32::from_rgb(59, 77, 96)),
-                        stripes: None,
-                        glow: base.glow,
-                    },
-                    Kind::Idle | Kind::Scan | Kind::Suspect => CellStyle {
-                        bg: Color32::from_rgb(24, 34, 46),
-                        fg: Color32::from_rgb(133, 151, 170),
-                        inset: Some(Color32::from_rgb(43, 58, 76)),
-                        stripes: None,
-                        glow: base.glow,
-                    },
-                }
-            } else {
-                match kind {
-                    Kind::Dis => CellStyle {
-                        bg: Color32::from_rgb(227, 234, 243),
-                        fg: Color32::from_rgb(148, 163, 184),
-                        inset: Some(Color32::from_rgb(190, 202, 218)),
-                        stripes: Some((
-                            Color32::from_rgb(223, 231, 241),
-                            Color32::from_rgb(234, 240, 247),
-                        )),
-                        glow: base.glow,
-                    },
-                    Kind::Fast => CellStyle {
-                        bg: Color32::from_rgb(215, 243, 228),
-                        fg: Color32::from_rgb(22, 101, 52),
-                        inset: Some(Color32::from_rgb(134, 209, 172)),
-                        stripes: None,
-                        glow: base.glow,
-                    },
-                    Kind::Medium => CellStyle {
-                        bg: Color32::from_rgb(253, 240, 207),
-                        fg: Color32::from_rgb(161, 98, 7),
-                        inset: Some(Color32::from_rgb(232, 194, 104)),
-                        stripes: None,
-                        glow: base.glow,
-                    },
-                    Kind::Slow => CellStyle {
-                        bg: Color32::from_rgb(230, 221, 255),
-                        fg: Color32::from_rgb(91, 63, 212),
-                        inset: Some(Color32::from_rgb(185, 166, 245)),
-                        stripes: None,
-                        glow: base.glow,
-                    },
-                    Kind::NoReply => CellStyle {
-                        bg: Color32::from_rgb(205, 216, 230),
-                        fg: Color32::from_rgb(51, 65, 85),
-                        inset: Some(Color32::from_rgb(148, 163, 184)),
-                        stripes: None,
-                        glow: base.glow,
-                    },
-                    Kind::Idle | Kind::Scan | Kind::Suspect => CellStyle {
-                        bg: Color32::from_rgb(232, 237, 244),
-                        fg: Color32::from_rgb(100, 116, 139),
-                        inset: Some(Color32::from_rgb(197, 208, 221)),
-                        stripes: None,
-                        glow: base.glow,
-                    },
-                }
+            let glow = base.glow;
+            match kind {
+                Kind::Dis => CellStyle {
+                    bg: pick(rgb!(227, 234, 243), rgb!(20, 29, 39)),
+                    fg: pick(rgb!(148, 163, 184), rgb!(61, 75, 92)),
+                    inset: Some(pick(rgb!(190, 202, 218), rgb!(43, 58, 76))),
+                    stripes: Some((
+                        pick(rgb!(223, 231, 241), rgb!(20, 29, 39)),
+                        pick(rgb!(234, 240, 247), rgb!(24, 34, 46)),
+                    )),
+                    glow,
+                },
+                Kind::Fast => CellStyle::outlined(
+                    pick(rgb!(215, 243, 228), rgb!(18, 42, 32)),
+                    pick(rgb!(22, 101, 52), rgb!(78, 143, 111)),
+                    pick(rgb!(134, 209, 172), rgb!(36, 82, 60)),
+                    glow,
+                ),
+                Kind::Medium => CellStyle::outlined(
+                    pick(rgb!(253, 240, 207), rgb!(74, 58, 22)),
+                    pick(rgb!(161, 98, 7), c_med()),
+                    pick(rgb!(232, 194, 104), rgb!(107, 84, 36)),
+                    glow,
+                ),
+                Kind::Slow => CellStyle::outlined(
+                    pick(rgb!(230, 221, 255), rgb!(51, 43, 85)),
+                    pick(rgb!(91, 63, 212), rgb!(168, 145, 245)),
+                    pick(rgb!(185, 166, 245), rgb!(81, 68, 133)),
+                    glow,
+                ),
+                Kind::NoReply => nore_outlined(glow),
+                Kind::Idle | Kind::Scan | Kind::Suspect => CellStyle::outlined(
+                    pick(rgb!(232, 237, 244), rgb!(24, 34, 46)),
+                    pick(rgb!(100, 116, 139), rgb!(133, 151, 170)),
+                    pick(rgb!(197, 208, 221), rgb!(43, 58, 76)),
+                    glow,
+                ),
             }
         }
     }
@@ -550,49 +333,39 @@ pub(super) fn install_theme(ctx: &egui::Context) {
     visuals.menu_corner_radius = CornerRadius::same(8);
 
     let radius = CornerRadius::same(5);
+    let text_stroke = Stroke::new(1.0, c_text());
+    let states = [
+        (&mut visuals.widgets.noninteractive, c_win(), c_board(), c_line()),
+        (
+            &mut visuals.widgets.inactive,
+            if dark { c_input() } else { c_win() },
+            c_input(),
+            c_widget_border(),
+        ),
+        (&mut visuals.widgets.hovered, c_input_hover(), c_input_hover(), c_widget_border_hover()),
+        (&mut visuals.widgets.active, c_input_hover(), c_input_hover(), c_widget_border_hover()),
+        (&mut visuals.widgets.open, c_menu_hover(), c_menu_hover(), c_widget_border_hover()),
+    ];
+    for (w, bg, weak, stroke) in states {
+        w.bg_fill = bg;
+        w.weak_bg_fill = weak;
+        w.bg_stroke = Stroke::new(1.0, stroke);
+        w.fg_stroke = text_stroke;
+        w.corner_radius = radius;
+    }
 
-    visuals.widgets.noninteractive.bg_fill = c_win();
-    visuals.widgets.noninteractive.weak_bg_fill = c_board();
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, c_line());
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, c_text());
-    visuals.widgets.noninteractive.corner_radius = radius;
-
-    visuals.widgets.inactive.bg_fill = if dark { c_input() } else { c_win() };
-    visuals.widgets.inactive.weak_bg_fill = c_input();
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, c_widget_border());
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, c_text());
-    visuals.widgets.inactive.corner_radius = radius;
-
-    visuals.widgets.hovered.bg_fill = c_input_hover();
-    visuals.widgets.hovered.weak_bg_fill = c_input_hover();
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, c_widget_border_hover());
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, c_text());
-    visuals.widgets.hovered.corner_radius = radius;
-
-    visuals.widgets.active.bg_fill = c_input_hover();
-    visuals.widgets.active.weak_bg_fill = c_input_hover();
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, c_widget_border_hover());
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, c_text());
-    visuals.widgets.active.corner_radius = radius;
-
-    visuals.widgets.open.bg_fill = c_menu_hover();
-    visuals.widgets.open.weak_bg_fill = c_menu_hover();
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, c_widget_border_hover());
-    visuals.widgets.open.fg_stroke = Stroke::new(1.0, c_text());
-    visuals.widgets.open.corner_radius = radius;
-
-    visuals.selection.bg_fill = if dark {
-        Color32::from_rgba_unmultiplied(31, 214, 127, 36)
-    } else {
-        Color32::from_rgba_unmultiplied(22, 163, 74, 40)
-    };
+    visuals.selection.bg_fill = pick(
+        Color32::from_rgba_unmultiplied(22, 163, 74, 40),
+        Color32::from_rgba_unmultiplied(31, 214, 127, 36),
+    );
     visuals.selection.stroke = Stroke::new(1.0, c_fast());
 
+    let proportional = egui::FontFamily::Proportional;
     let text_styles: BTreeMap<egui::TextStyle, egui::FontId> = [
-        (egui::TextStyle::Heading, egui::FontId::new(15.0, egui::FontFamily::Proportional)),
-        (egui::TextStyle::Body, egui::FontId::new(13.0, egui::FontFamily::Proportional)),
-        (egui::TextStyle::Button, egui::FontId::new(10.0, egui::FontFamily::Proportional)),
-        (egui::TextStyle::Small, egui::FontId::new(10.0, egui::FontFamily::Proportional)),
+        (egui::TextStyle::Heading, egui::FontId::new(15.0, proportional.clone())),
+        (egui::TextStyle::Body, egui::FontId::new(13.0, proportional.clone())),
+        (egui::TextStyle::Button, egui::FontId::new(10.0, proportional.clone())),
+        (egui::TextStyle::Small, egui::FontId::new(10.0, proportional)),
         (egui::TextStyle::Monospace, egui::FontId::new(10.0, egui::FontFamily::Monospace)),
     ]
     .into();
@@ -615,34 +388,21 @@ pub(super) fn install_theme(ctx: &egui::Context) {
 }
 
 fn install_cn_font(ctx: &egui::Context) {
-    let candidates: [(&str, u32); 3] = [
-        ("C:\\Windows\\Fonts\\msyh.ttc", 0),
-        ("C:\\Windows\\Fonts\\simhei.ttf", 0),
-        ("C:\\Windows\\Fonts\\simsun.ttc", 0),
+    let candidates = [
+        "C:\\Windows\\Fonts\\msyh.ttc",
+        "C:\\Windows\\Fonts\\simhei.ttf",
+        "C:\\Windows\\Fonts\\simsun.ttc",
     ];
     let mut fonts = egui::FontDefinitions::default();
-    let mut loaded = false;
-    for (path, index) in candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            let mut data = egui::FontData::from_owned(bytes);
-            data.index = index;
-            fonts.font_data.insert("cn".to_owned(), data.into());
-            fonts
-                .families
-                .entry(egui::FontFamily::Proportional)
-                .or_default()
-                .push("cn".to_owned());
-            fonts
-                .families
-                .entry(egui::FontFamily::Monospace)
-                .or_default()
-                .push("cn".to_owned());
-            loaded = true;
-            break;
+    for path in candidates {
+        let Ok(bytes) = std::fs::read(path) else { continue };
+        let data = egui::FontData::from_owned(bytes);
+        fonts.font_data.insert("cn".to_owned(), data.into());
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts.families.entry(family).or_default().push("cn".to_owned());
         }
-    }
-    if loaded {
         ctx.set_fonts(fonts);
+        return;
     }
 }
 

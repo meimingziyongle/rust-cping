@@ -128,14 +128,19 @@ fn paint_tint(painter: &egui::Painter, center: Pos2, cap_half: f32, kind: PingKi
     }
 }
 
-fn painter_metric(painter: &egui::Painter, rect: Rect, label: &str, value: &str) {
-    painter.rect_filled(rect, 8.0, theme::c_win());
+/// 圆角卡片：底色填充 + 1px 外描边。
+fn card(painter: &egui::Painter, rect: Rect, radius: f32, fill: Color32) {
+    painter.rect_filled(rect, radius, fill);
     painter.rect_stroke(
         rect,
-        8.0,
+        radius,
         (1.0, theme::c_widget_border()),
         egui::StrokeKind::Outside,
     );
+}
+
+fn painter_metric(painter: &egui::Painter, rect: Rect, label: &str, value: &str) {
+    card(painter, rect, 8.0, theme::c_win());
     painter.text(
         Pos2::new(rect.min.x + 10.0, rect.min.y + 17.0),
         Align2::LEFT_CENTER,
@@ -153,13 +158,7 @@ fn painter_metric(painter: &egui::Painter, rect: Rect, label: &str, value: &str)
 }
 
 fn stat_card(painter: &egui::Painter, rect: Rect, label: &str, value: &str, warn: bool) {
-    painter.rect_filled(rect, 8.0, theme::c_input());
-    painter.rect_stroke(
-        rect,
-        8.0,
-        (1.0, theme::c_widget_border()),
-        egui::StrokeKind::Outside,
-    );
+    card(painter, rect, 8.0, theme::c_input());
     painter.text(
         Pos2::new(rect.min.x + 9.0, rect.min.y + 13.0),
         Align2::LEFT_CENTER,
@@ -183,8 +182,6 @@ fn draw_timeout_flies(
     row_centers: &[(u64, Pos2)],
     target: Pos2,
 ) {
-    // 读取轮次，避免 `generation` 被判定为死字段。
-    let _generation = fx.generation;
     for fly in &fx.flies {
         let Some(t) = PingFx::t(Some(fly.born), now, FLY_MS) else {
             continue;
@@ -212,13 +209,7 @@ fn draw_timeout_flies(
             Pos2::new(mid.x + (target.x - mid.x) * u, mid.y + (target.y - mid.y) * u)
         };
         let chip = Rect::from_center_size(p, Vec2::new(38.0, 18.0));
-        painter.rect_filled(chip, 5.0, theme::c_win());
-        painter.rect_stroke(
-            chip,
-            5.0,
-            (1.0, theme::c_widget_border()),
-            egui::StrokeKind::Outside,
-        );
+        card(painter, chip, 5.0, theme::c_win());
         painter.text(
             chip.center(),
             Align2::CENTER_CENTER,
@@ -461,13 +452,7 @@ impl PingWindow {
                 Pos2::new(rect.min.x + 12.0 + i as f32 * (cw + cgap), cy),
                 Vec2::new(cw, ch),
             );
-            painter.rect_filled(chip, 6.0, theme::c_input());
-            painter.rect_stroke(
-                chip,
-                6.0,
-                (1.0, theme::c_widget_border()),
-                egui::StrokeKind::Outside,
-            );
+            card(painter, chip, 6.0, theme::c_input());
             painter.text(
                 Pos2::new(chip.center().x, chip.min.y + 10.0),
                 Align2::CENTER_CENTER,
@@ -677,13 +662,10 @@ impl PingWindow {
                     self.resume();
                     ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
                 }
-                if ui.button("导出 JSON").clicked() {
-                    if let Some(path) = self.export_json() {
-                        ui.copy_text(path);
-                    }
-                }
-                if ui.button("导出 CSV").clicked() {
-                    if let Some(path) = self.export_csv() {
+                for (label, json) in [("导出 JSON", true), ("导出 CSV", false)] {
+                    if ui.button(label).clicked()
+                        && let Some(path) = self.export(json)
+                    {
                         ui.copy_text(path);
                     }
                 }
@@ -759,13 +741,7 @@ impl PingWindow {
         counts: [u64; 6],
         hover: Option<Pos2>,
     ) {
-        painter.rect_filled(rect, 8.0, theme::c_win());
-        painter.rect_stroke(
-            rect,
-            8.0,
-            (1.0, theme::c_widget_border()),
-            egui::StrokeKind::Outside,
-        );
+        card(painter, rect, 8.0, theme::c_win());
         painter.text(
             Pos2::new(rect.min.x + 12.0, rect.min.y + 16.0),
             Align2::LEFT_CENTER,
@@ -856,13 +832,7 @@ impl PingWindow {
         seq_end: u64,
         hover: Option<Pos2>,
     ) {
-        painter.rect_filled(rect, 8.0, theme::c_win());
-        painter.rect_stroke(
-            rect,
-            8.0,
-            (1.0, theme::c_widget_border()),
-            egui::StrokeKind::Outside,
-        );
+        card(painter, rect, 8.0, theme::c_win());
         painter.text(
             Pos2::new(rect.min.x + 12.0, rect.min.y + 16.0),
             Align2::LEFT_CENTER,
@@ -993,13 +963,13 @@ impl PingWindow {
                 [Pos2::new(x, chart.min.y), Pos2::new(x, chart.max.y)],
                 (1.0, theme::c_dim2()),
             );
-            let (tag, py) = match points[idx] {
+            let tag = match points[idx] {
                 Some(ms) => {
                     let y = chart.min.y
                         + (1.0 - (ms - min) as f32 / (max - min) as f32) * chart.height();
                     painter.circle_filled(Pos2::new(x, y), 4.6, theme::c_win());
                     painter.circle_filled(Pos2::new(x, y), 3.2, theme::c_fast());
-                    (format!("#{:03} · {}ms", seq_start + idx as u64, ms), y)
+                    format!("#{:03} · {}ms", seq_start + idx as u64, ms)
                 }
                 None => {
                     painter.circle_filled(
@@ -1007,10 +977,9 @@ impl PingWindow {
                         3.2,
                         theme::c_nore_fg(),
                     );
-                    (format!("#{:03} · 超时", seq_start + idx as u64), chart.max.y - 7.0)
+                    format!("#{:03} · 超时", seq_start + idx as u64)
                 }
             };
-            let _ = py;
             painter.text(
                 Pos2::new(rect.max.x - 12.0, rect.min.y + 16.0),
                 Align2::RIGHT_CENTER,

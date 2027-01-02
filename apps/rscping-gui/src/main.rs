@@ -11,6 +11,7 @@ mod ops;
 mod oui;
 mod ping;
 mod update;
+mod util;
 
 use eframe::egui;
 use std::sync::OnceLock;

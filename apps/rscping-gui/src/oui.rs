@@ -1,6 +1,6 @@
 //! OUI 厂商识别：MAC 前三字节 → 常见厂商名。
 //!
-//! 前缀表来自 IEEE 公开的 MA-L 登记数据（见 `oui_data.rs`）。随机化 / 本地管理地址
+//! 前缀表来自 IEEE 公开的 MA-L 登记数据（见 `oui/data.rs`）。随机化 / 本地管理地址
 //! （第一字节 bit 1 置位）的 OUI 没有厂商含义，直接返回 None。
 
 mod data;
@@ -10,11 +10,11 @@ pub(crate) fn lookup(mac: &[u8; 6]) -> Option<&'static str> {
     if mac[0] & 0x02 != 0 {
         return None;
     }
-    let key = (u32::from(mac[0]) << 16) | (u32::from(mac[1]) << 8) | u32::from(mac[2]);
+    let key = u32::from_be_bytes([0, mac[0], mac[1], mac[2]]);
     data::OUI
-        .binary_search_by_key(&key, |&(prefix, _)| prefix)
+        .binary_search_by_key(&(key << 8), |&e| e & !0xFF)
         .ok()
-        .and_then(|i| data::VENDORS.get(data::OUI[i].1 as usize).copied())
+        .and_then(|i| data::VENDORS.get((data::OUI[i] & 0xFF) as usize).copied())
 }
 
 #[cfg(test)]
@@ -24,10 +24,10 @@ mod tests {
     #[test]
     fn table_is_sorted_and_indices_valid() {
         for pair in data::OUI.windows(2) {
-            assert!(pair[0].0 < pair[1].0, "OUI 表必须严格升序");
+            assert!(pair[0] < pair[1], "OUI 表必须严格升序");
         }
-        for &(_, idx) in data::OUI {
-            assert!((idx as usize) < data::VENDORS.len());
+        for &e in data::OUI {
+            assert!(((e & 0xFF) as usize) < data::VENDORS.len());
         }
     }
 
