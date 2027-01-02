@@ -27,6 +27,8 @@ struct TableRow {
     rtt_ms: Option<u128>,
     kind: Kind,
     local: bool,
+    /// 设备列文本：主机名 / 厂商；无画像时为空。
+    device: String,
 }
 
 fn tier_label(tier: Tier) -> &'static str {
@@ -37,6 +39,16 @@ fn tier_label(tier: Tier) -> &'static str {
         Tier::NoReply => "noreply",
         Tier::Suspect => "suspect",
     }
+}
+
+/// 按字符数截断，超出时以省略号结尾。
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 fn build_date() -> String {
@@ -745,6 +757,12 @@ impl App {
         if !ops_text.is_empty() {
             hover.push_str(&format!(" · 可用服务：{ops_text}"));
         }
+        // 第二行：设备画像（主机名 / 厂商 / MAC）。
+        let device = self.device_summary(idx);
+        if !device.is_empty() {
+            hover.push('\n');
+            hover.push_str(&device);
+        }
         let response = response.on_hover_text(hover);
 
         // 右键菜单
@@ -1019,6 +1037,7 @@ impl App {
             (206.0, "状态"),
             (286.0, "延迟"),
             (372.0, "档位"),
+            (424.0, "设备"),
         ] {
             painter.text(
                 Pos2::new(inner.min.x + dx, head.center().y),
@@ -1071,6 +1090,7 @@ impl App {
                     rtt_ms,
                     kind,
                     local,
+                    device: self.device_label(idx),
                 }
             })
             .collect();
@@ -1145,6 +1165,16 @@ impl App {
                         mono,
                         theme::c_dim(),
                     );
+                    // 设备列：主机名 / 厂商，过长截断。
+                    if !row.device.is_empty() {
+                        p.text(
+                            Pos2::new(r.min.x + 424.0, r.center().y),
+                            Align2::LEFT_CENTER,
+                            truncate_chars(&row.device, 14),
+                            FontId::proportional(10.5),
+                            theme::c_text_soft(),
+                        );
+                    }
                 }
             });
     }

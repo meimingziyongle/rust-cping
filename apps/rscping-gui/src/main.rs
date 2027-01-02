@@ -5,8 +5,10 @@
 pub(crate) mod app;
 mod brand;
 mod config;
+mod device;
 mod nic;
 mod ops;
+mod oui;
 mod ping;
 mod update;
 

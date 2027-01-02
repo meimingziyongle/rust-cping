@@ -5,6 +5,7 @@ mod draw;
 pub(crate) mod theme;
 
 use crate::config::{self, ProbeMode, Thresholds};
+use crate::device::{self, DeviceInfo};
 use crate::nic::{self, NicInfo};
 use crate::ping::{Activity, PingWindowManager};
 use crate::update::{UpdateStatus, Updater};
@@ -232,6 +233,14 @@ pub(crate) struct App {
     ops_ready: bool,
     /// 是否正在跑服务探测（按钮显示“探测中”并防重复点击）。
     ops_running: bool,
+
+    // ---------- 设备画像 ----------
+    /// 每格的设备画像（主机名、MAC、厂商），下标 = IP 末段。
+    devices: Vec<DeviceInfo>,
+    /// 设备画像结果队列：`(轮次, 格号, 画像)`；格号 255 为本轮结束标记。
+    dev_results: Arc<Mutex<Vec<(u64, u8, DeviceInfo)>>>,
+    /// 设备画像轮次标记：新扫描/重置时自增，过期结果作废。
+    dev_epoch: Arc<AtomicU64>,
 }
 
 impl App {
@@ -279,6 +288,8 @@ impl App {
         let home_busy = Arc::new(AtomicBool::new(false));
         let detect_results: Arc<Mutex<Vec<(u64, u8, u8)>>> = Arc::new(Mutex::new(Vec::new()));
         let detect_epoch = Arc::new(AtomicU64::new(0));
+        let dev_results: Arc<Mutex<Vec<(u64, u8, DeviceInfo)>>> = Arc::new(Mutex::new(Vec::new()));
+        let dev_epoch = Arc::new(AtomicU64::new(0));
         {
             let active = ping.active_flag();
             let activities = ping.activity_list();
@@ -386,6 +397,9 @@ impl App {
             detect_epoch,
             ops_ready: false,
             ops_running: false,
+            devices: vec![DeviceInfo::default(); HOSTS],
+            dev_results,
+            dev_epoch,
         }
     }
 
@@ -501,6 +515,7 @@ impl App {
             stop.store(true, Ordering::Relaxed);
         }
         self.cancel_ops_detection();
+        self.cancel_device_probe();
         self.ops_ready = false;
         self.ops_running = false;
         self.epoch = self.epoch.wrapping_add(1);
@@ -714,12 +729,114 @@ impl App {
         });
     }
 
+    // ---------- 设备画像 ----------
+    /// 作废在途的设备画像探测并清空当前画像。
+    fn cancel_device_probe(&mut self) {
+        self.dev_epoch.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut q) = self.dev_results.lock() {
+            q.clear();
+        }
+        for d in &mut self.devices {
+            *d = DeviceInfo::default();
+        }
+    }
+
+    /// 扫描自然结束后：对在线主机并发反查主机名 / MAC / 厂商并写入画像。
+    fn start_device_probe(&mut self, ctx: &egui::Context) {
+        self.cancel_device_probe();
+        let base = self.base_string();
+        let mut targets: Vec<(u8, Ipv4Addr)> = Vec::new();
+        for idx in 1..255u8 {
+            if matches!(
+                self.cells[idx as usize].outcome,
+                Some(ProbeOutcome::Alive { .. })
+            ) && let Ok(addr) = format!("{base}.{idx}").parse::<Ipv4Addr>()
+            {
+                targets.push((idx, addr));
+            }
+        }
+        if targets.is_empty() {
+            return;
+        }
+        let epoch = self.dev_epoch.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let results = Arc::clone(&self.dev_results);
+        let cancel = Arc::clone(&self.dev_epoch);
+        let ctx = ctx.clone();
+        runtime().spawn(async move {
+            let sem = Arc::new(Semaphore::new(24));
+            let mut tasks = Vec::with_capacity(targets.len());
+            for (idx, addr) in targets {
+                let sem = Arc::clone(&sem);
+                let results = Arc::clone(&results);
+                let cancel = Arc::clone(&cancel);
+                let ctx = ctx.clone();
+                tasks.push(tokio::spawn(async move {
+                    let Ok(_permit) = sem.acquire().await else {
+                        return;
+                    };
+                    if cancel.load(Ordering::Relaxed) != epoch {
+                        return;
+                    }
+                    let info = tokio::task::spawn_blocking(move || {
+                        device::probe(addr, Duration::from_millis(250))
+                    })
+                    .await
+                    .unwrap_or_default();
+                    if cancel.load(Ordering::Relaxed) != epoch {
+                        return;
+                    }
+                    if !info.is_empty() {
+                        if let Ok(mut q) = results.lock() {
+                            q.push((epoch, idx, info));
+                        }
+                        ctx.request_repaint();
+                    }
+                }));
+            }
+            for h in tasks {
+                let _ = h.await;
+            }
+            if cancel.load(Ordering::Relaxed) == epoch {
+                if let Ok(mut q) = results.lock() {
+                    q.push((epoch, u8::MAX, DeviceInfo::default()));
+                }
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// 悬停提示用的设备摘要行：主机名 / 厂商 / MAC，全空时返回空串。
+    pub(super) fn device_summary(&self, idx: usize) -> String {
+        let info = &self.devices[idx];
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(name) = &info.name {
+            parts.push(name.clone());
+        }
+        if let Some(vendor) = info.vendor {
+            parts.push(vendor.to_string());
+        }
+        if let Some(mac) = info.mac_text() {
+            parts.push(mac);
+        }
+        parts.join(" · ")
+    }
+
+    /// 表单视图「设备」列显示文本：主机名优先，其次厂商。
+    pub(super) fn device_label(&self, idx: usize) -> String {
+        let info = &self.devices[idx];
+        if let Some(name) = &info.name {
+            return name.clone();
+        }
+        info.vendor.unwrap_or("").to_string()
+    }
+
     // ---------- 扫描 ----------
     fn start_scan(&mut self) {
         if self.scanning || !self.prefix_valid {
             return;
         }
         self.cancel_ops_detection();
+        self.cancel_device_probe();
         self.ops_ready = false;
         self.ops_running = false;
         for cell in &mut self.cells {
@@ -919,8 +1036,9 @@ impl App {
             if finished {
                 self.scanning = false;
                 self.finished_at = Some(Instant::now());
-                // 首次（或新的一轮）群 Ping 扫完：解锁「探测」按钮，由用户手动触发。
+                // 首次（或新的一轮）群 Ping 扫完：解锁「探测」按钮，同时开始设备画像。
                 self.ops_ready = true;
+                self.start_device_probe(&ctx);
             } else {
                 self.rx = Some(rx);
             }
@@ -949,6 +1067,21 @@ impl App {
                     cell.ops |= mask;
                     cell.bubble_t0 = Some(now);
                 }
+            }
+        }
+
+        // 1.6 收取设备画像结果（主机名 / MAC / 厂商），逐格写入。
+        let got_dev: Vec<(u64, u8, DeviceInfo)> = match self.dev_results.lock() {
+            Ok(mut q) => std::mem::take(&mut *q),
+            Err(_) => Vec::new(),
+        };
+        if !got_dev.is_empty() {
+            let cur = self.dev_epoch.load(Ordering::Relaxed);
+            for (ep, idx, info) in got_dev {
+                if ep != cur || idx == u8::MAX {
+                    continue;
+                }
+                self.devices[idx as usize] = info;
             }
         }
 
