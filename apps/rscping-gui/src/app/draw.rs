@@ -1269,6 +1269,22 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_width(400.0);
 
+                // 背景装饰：作者 GitHub 头像贴卡片右缘（圆心略出右缘），超出窗口的
+                // 部分随窗口裁切；贴图已烘焙圆形裁切与右浓左淡渐隐，垫在文字底层。
+                let avatar = self.avatar_tex.clone();
+                let inner = ui.max_rect();
+                let clip = inner.expand2(egui::vec2(20.0, 11.0));
+                let av_rect = egui::Rect::from_min_size(
+                    Pos2::new(clip.right() - 120.0, clip.top() + 5.0),
+                    Vec2::splat(256.0),
+                );
+                ui.painter().with_clip_rect(clip).image(
+                    avatar.id(),
+                    av_rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+
                 // 顶部：应用 logo + 名称 + 版本；有更新时 logo 右下角红点闪烁。
                 ui.horizontal(|ui| {
                     let size = 48.0;

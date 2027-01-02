@@ -204,6 +204,7 @@ pub(crate) struct App {
     updater: Arc<Updater>,
     /// 关于页顶部展示的应用图标纹理（来自 docs/brand）。
     logo_tex: egui::TextureHandle,
+    avatar_tex: egui::TextureHandle,
     /// 「更新包已下载」时是否已经自动打开过关于页（避免用户点「稍后」后被反复弹开）。
     about_ready_auto_opened: bool,
     sparks: Vec<Spark>,
@@ -333,6 +334,12 @@ impl App {
             ),
             egui::TextureOptions::LINEAR,
         );
+        let (av_w, av_h, av_px) = crate::brand::avatar_rgba();
+        let avatar_tex = ctx.load_texture(
+            "about_avatar",
+            egui::ColorImage::from_rgba_unmultiplied([*av_w as usize, *av_h as usize], av_px),
+            egui::TextureOptions::LINEAR,
+        );
         let seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -363,6 +370,7 @@ impl App {
             about_closing_enabled: false,
             updater,
             logo_tex,
+            avatar_tex,
             about_ready_auto_opened: false,
             sparks: Vec::new(),
             notice,
