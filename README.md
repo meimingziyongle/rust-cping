@@ -30,6 +30,7 @@
 - **连续 Ping**：每台主机一个独立窗口，可多开。4 档间隔（200 / 500 / 1000 / 1500ms），实时动效、4 个计数器（已发 / 已收 / 超时 / 丢包率）、MIN / AVG / MAX / JITTER 与日志（含 TTL）；停止后的总览有延迟分布直方图、延迟走势图、抖动 / P50 / P95 / P99 / 成功率 / 最长连成。
 - **导出**：主页导出 CSV / JSON 到 `下载` 目录并自动复制文件路径；连续 Ping 窗口导出到当前目录。
 - **界面**：跟随 Windows 深浅色实时切换；分档阈值可在 `thresholds.ini` 自定义。
+- **检查更新**：启动时后台静默检查一次 GitHub 最新版本；有更新时「关于」按钮亮小红点，打开关于页可查看更新说明、手动下载并校验 SHA-256，随后一键替换并重启。离线不影响任何功能。
 
 ## 下载
 
@@ -97,6 +98,7 @@ A subnet ping toolkit for Windows: a 22×12 grid sweeps an entire /24 in one cli
 - **Continuous Ping**: one independent window per host, and as many as you like. Four intervals (200 / 500 / 1000 / 1500 ms), live animation, four counters (sent / received / timeout / loss rate), MIN / AVG / MAX / JITTER and a log with TTL. After stopping, the summary shows a latency histogram, a latency trend chart, jitter, P50 / P95 / P99, success rate and longest streak.
 - **Export**: export CSV / JSON from the home screen to the `Downloads` folder (the file path is copied automatically), or from each Continuous Ping window to the current directory.
 - **Interface**: follows the Windows light / dark theme in real time; latency tier thresholds are configurable in `thresholds.ini`.
+- **Update check**: one silent check against GitHub Releases on startup; when a newer version exists the About button shows a red dot. Open About to read the release notes, download manually (verified by SHA-256), then replace and restart in one click. Everything still works offline.
 
 ## Download
 

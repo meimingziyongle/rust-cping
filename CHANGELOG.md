@@ -3,6 +3,8 @@
 ## 未发布
 
 ### 新增
+- 关于页检查更新与自更新：每次启动后台静默检查一次 GitHub 最新 Release（离线或失败不打扰、不重试）；发现新版时顶部「关于」按钮亮小红点，打开关于页后关于 logo 上的红点呼吸闪烁，可查看更新说明并手动点击「立即更新」；更新包下载到 `%LOCALAPPDATA%\rscping\update`，校验大小与 SHA-256 后提示「替换并重启」，替换成功新进程提示「已更新到 vX.Y.Z」，失败自动回滚并给出原因。只访问 GitHub Releases，不引入后台轮询或遥测。
+- 关于页顶部新增应用 logo 与版本号，版本号改为读取构建版本（不再写死 `0.1.0 · v4`）。
 - 品牌标志「两格点亮」全量接入：新增 `docs/brand/`（标志三版 SVG、安全区、色值规范页 `spec.html`、编辑作品、字标组合、多尺寸应用图标与 `rscping.ico`）。
 - `rscping-gui.exe` 与 `rscping-cli.exe` 通过 `winresource` 写入程序图标与 `ProductName` / `FileDescription` / `LegalCopyright` 版本资源。
 - 主窗口与连续 Ping 子窗口统一使用新应用图标（`ViewportBuilder::with_icon`，解码自 `docs/brand/app-icon/rscping-256.png`）。

@@ -8,6 +8,7 @@ mod config;
 mod nic;
 mod ops;
 mod ping;
+mod update;
 
 use eframe::egui;
 use std::sync::OnceLock;
@@ -40,6 +41,11 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 }
 
 fn main() -> eframe::Result<()> {
+    // 自更新后残留的 *.old 旧程序，在本次启动时顺手清理（失败忽略）。
+    update::cleanup_leftovers();
+    // 由自更新拉起的新进程会带上 --updated，启动后提示当前版本。
+    let just_updated = std::env::args().any(|arg| arg == "--updated");
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([WIN_W, WIN_H])
@@ -58,6 +64,12 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Rscping · C网群PING",
         options,
-        Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
+        Box::new(move |cc| {
+            let mut app = app::App::new(cc);
+            if just_updated {
+                app.notify_updated();
+            }
+            Ok(Box::new(app))
+        }),
     )
 }

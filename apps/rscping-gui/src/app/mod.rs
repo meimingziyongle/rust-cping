@@ -7,6 +7,7 @@ pub(crate) mod theme;
 use crate::config::{self, ProbeMode, Thresholds};
 use crate::nic::{self, NicInfo};
 use crate::ping::{Activity, PingWindowManager};
+use crate::update::{UpdateStatus, Updater};
 use crate::{EVENT_CAP, HOSTS, runtime};
 use eframe::egui;
 use egui::Pos2;
@@ -199,6 +200,12 @@ pub(crate) struct App {
     thresholds: Thresholds,
     show_about: bool,
     about_closing_enabled: bool,
+    /// 更新状态（启动后后台检查一次；下载/替换均由用户在关于页手动触发）。
+    updater: Arc<Updater>,
+    /// 关于页顶部展示的应用图标纹理（来自 docs/brand）。
+    logo_tex: egui::TextureHandle,
+    /// 「更新包已下载」时是否已经自动打开过关于页（避免用户点「稍后」后被反复弹开）。
+    about_ready_auto_opened: bool,
     sparks: Vec<Spark>,
     notice: Option<(String, Instant)>,
     rng: u64,
@@ -228,7 +235,15 @@ pub(crate) struct App {
 
 impl App {
     pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        Self::new_with_ctx(&cc.egui_ctx)
+        let app = Self::new_with_ctx(&cc.egui_ctx);
+        // 每次启动只检查一次更新：后台线程静默执行，离线或失败都不打扰使用。
+        app.updater.spawn_check();
+        app
+    }
+
+    /// 自更新后由 `--updated` 拉起时提示当前版本（调用方：`main.rs`）。
+    pub(crate) fn notify_updated(&mut self) {
+        self.set_notice(format!("已更新到 v{}", env!("CARGO_PKG_VERSION")));
     }
 
     pub(crate) fn new_with_ctx(ctx: &egui::Context) -> Self {
@@ -302,6 +317,16 @@ impl App {
             });
         }
         let notice = config_warning.map(|w| (w, Instant::now()));
+        let updater = Arc::new(Updater::new(ctx));
+        let (logo_w, logo_h, logo_px) = crate::brand::rgba();
+        let logo_tex = ctx.load_texture(
+            "rscping_logo",
+            egui::ColorImage::from_rgba_unmultiplied(
+                [*logo_w as usize, *logo_h as usize],
+                logo_px,
+            ),
+            egui::TextureOptions::LINEAR,
+        );
         let seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -330,6 +355,9 @@ impl App {
             thresholds,
             show_about: false,
             about_closing_enabled: false,
+            updater,
+            logo_tex,
+            about_ready_auto_opened: false,
             sparks: Vec::new(),
             notice,
             rng: seed,
@@ -973,7 +1001,15 @@ impl App {
         // 4. 连续 Ping 子视口
         self.show_ping_viewport(&ctx);
 
-        // 5. 关于页与 toast
+        // 5. 关于页与 toast：更新包下载完成时自动打开关于页，提示用户替换程序包。
+        let ready = matches!(self.updater.status(), UpdateStatus::Ready { .. });
+        if !ready {
+            self.about_ready_auto_opened = false;
+        } else if !self.show_about && !self.about_ready_auto_opened {
+            self.about_ready_auto_opened = true;
+            self.show_about = true;
+            self.about_closing_enabled = false;
+        }
         self.draw_about(&ctx);
         self.draw_toast(&ctx);
     }
