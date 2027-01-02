@@ -228,7 +228,8 @@ impl PingWindow {
         self.spawn_run();
     }
 
-    pub(crate) fn export_csv(&mut self) {
+    /// 导出 CSV；成功时返回文件路径（调用方复制到剪贴板），失败时错误写入 notice。
+    pub(crate) fn export_csv(&mut self) -> Option<String> {
         let mut out = String::from("seq,timestamp,status,rtt_ms,ttl\n");
         for r in &self.records {
             let status = if r.rtt_ms.is_some() { "alive" } else { "timeout" };
@@ -237,13 +238,20 @@ impl PingWindow {
             out.push_str(&format!("{},{},{},{},{}\n", r.seq, r.stamp, status, rtt, ttl));
         }
         let path = format!("rscping-{}-{}.csv", self.addr, now_millis());
-        self.notice = match std::fs::write(&path, out) {
-            Ok(()) => Some(format!("已导出 {}", path)),
-            Err(e) => Some(format!("导出 CSV 失败：{}", e)),
-        };
+        match std::fs::write(&path, out) {
+            Ok(()) => {
+                self.notice = Some(format!("已导出 {}（路径已复制）", path));
+                Some(path)
+            }
+            Err(e) => {
+                self.notice = Some(format!("导出 CSV 失败：{}", e));
+                None
+            }
+        }
     }
 
-    pub(crate) fn export_json(&mut self) {
+    /// 导出 JSON；成功时返回文件路径（调用方复制到剪贴板），失败时错误写入 notice。
+    pub(crate) fn export_json(&mut self) -> Option<String> {
         let mut out = String::from("[\n");
         let len = self.records.len();
         for (i, r) in self.records.iter().enumerate() {
@@ -262,10 +270,16 @@ impl PingWindow {
         }
         out.push_str("]\n");
         let path = format!("rscping-{}-{}.json", self.addr, now_millis());
-        self.notice = match std::fs::write(&path, out) {
-            Ok(()) => Some(format!("已导出 {}", path)),
-            Err(e) => Some(format!("导出 JSON 失败：{}", e)),
-        };
+        match std::fs::write(&path, out) {
+            Ok(()) => {
+                self.notice = Some(format!("已导出 {}（路径已复制）", path));
+                Some(path)
+            }
+            Err(e) => {
+                self.notice = Some(format!("导出 JSON 失败：{}", e));
+                None
+            }
+        }
     }
 
     pub(crate) fn min_text(&self) -> String {

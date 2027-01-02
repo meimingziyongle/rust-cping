@@ -678,10 +678,14 @@ impl PingWindow {
                     ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
                 }
                 if ui.button("导出 JSON").clicked() {
-                    self.export_json();
+                    if let Some(path) = self.export_json() {
+                        ui.copy_text(path);
+                    }
                 }
                 if ui.button("导出 CSV").clicked() {
-                    self.export_csv();
+                    if let Some(path) = self.export_csv() {
+                        ui.copy_text(path);
+                    }
                 }
             });
         });
