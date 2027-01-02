@@ -61,6 +61,12 @@ wifi.fast = 20
 wifi.medium = 60
 ```
 
+## 性能与资源占用
+
+- **群 Ping**：默认并发 64、单次超时 300 ms，扫完整个 /24（254 个地址）一般 1–3 秒；局域网 24 台在线实测约 2 秒。并发与超时可在顶部随时调整。服务探测与设备识别只在群 Ping 结束后对存活主机执行，各自限制并发并采用 250 ms 超时。
+- **连续 Ping**：每个窗口按 200 / 500 / 1000 / 1500 ms 间隔独立探测；只重绘可见且活动的窗口，被遮挡的窗口降低刷新频率，静止后停止重绘。实测空闲时 CPU 约 1% 单核以内，单个连续 Ping 窗口约 3%–4% 单核。
+- **后台**：除启动时一次 GitHub 更新检查外，没有后台轮询或常驻网络请求；界面无动画时不刷新。
+
 ## 从源码构建
 
 需要 Windows 与 Rust 1.95 以上：
@@ -128,6 +134,12 @@ wired.medium = 20
 wifi.fast = 20
 wifi.medium = 60
 ```
+
+## Performance and resource use
+
+- **Subnet Ping**: defaults to 64 concurrent probes with a 300 ms timeout; a full /24 (254 addresses) usually finishes in 1–3 seconds (about 2 seconds measured on a LAN with 24 live hosts). Concurrency and timeout can be adjusted in the top bar at any time. Service probing and device identification run only on live hosts after the scan finishes, each with its own concurrency limit and a 250 ms timeout.
+- **Continuous Ping**: each window probes independently at 200 / 500 / 1000 / 1500 ms. Only visible, active windows are repainted; obscured windows repaint less often and stop once idle. Measured at under about 1% of one core when idle, and 3%–4% of one core with a single Continuous Ping window.
+- **Background**: apart from one GitHub update check at startup, there is no background polling or persistent network traffic; the interface does not repaint when nothing is animating.
 
 ## Building from source
 
