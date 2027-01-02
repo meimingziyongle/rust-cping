@@ -669,9 +669,13 @@ impl PingWindow {
                 ui.add_space(12.0);
                 if ui.button("重置").clicked() {
                     self.reset();
+                    // 立即唤醒所有视口：active 标记靠主窗口 UI pass 刷新，
+                    // 否则重绘调度最长要等一个保活周期才恢复。
+                    ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
                 }
                 if ui.button("继续 Ping").clicked() {
                     self.resume();
+                    ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
                 }
                 if ui.button("导出 JSON").clicked() {
                     self.export_json();

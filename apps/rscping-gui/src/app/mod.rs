@@ -285,18 +285,24 @@ impl App {
             std::thread::spawn(move || {
                 #[cfg(windows)]
                 let mut sched = NudgeSched::default();
+                // 无活动时仍保留主窗口 250ms 一帧的保活节拍：active 标记只能在主窗口
+                // UI pass（manager.show）里刷新，若完全跳过，在子窗口里点「继续 Ping」
+                // 后主窗口没有任何输入事件，active 永远无法恢复，界面就此冻结。
+                let mut last_keepalive: u64 = 0;
                 loop {
                     // Windows 上 sleep 走高精度定时器（实测 12ms 约 12.6ms），
                     // 而 park_timeout 会被 15.6ms 系统时钟量化，帧节奏会明显抖动。
                     std::thread::sleep(Duration::from_millis(4));
                     let busy_home = home_busy.load(Ordering::Relaxed);
-                    if !active.load(Ordering::Relaxed) && !busy_home {
-                        continue;
-                    }
+                    let any_active = active.load(Ordering::Relaxed);
                     let now = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_millis() as u64;
+                    if !any_active && !busy_home && now.saturating_sub(last_keepalive) < 250 {
+                        continue;
+                    }
+                    last_keepalive = now;
                     // 分级控帧（类似 DLSS/FSR：算力留给正在看的前景窗口）：
                     //  · 前景连续 Ping 窗口：按压段 ~60fps，淡出段 ~40/20fps
                     //  · 其它可见连续 Ping 窗口：降一档（~40/20fps），肉眼仍连贯
