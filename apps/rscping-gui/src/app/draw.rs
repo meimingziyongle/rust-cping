@@ -1344,6 +1344,15 @@ impl App {
                                         let _ = reveal_config();
                                     }
                                 }
+                                // 版本号可点击：手动触发一次更新检查。
+                                "版本" => {
+                                    if link_label(ui, &v, mono.clone())
+                                        .on_hover_text("点击立即检测更新")
+                                        .clicked()
+                                    {
+                                        action = Some(AboutAction::CheckUpdate);
+                                    }
+                                }
                                 _ => {
                                     ui.add(egui::Label::new(
                                         egui::RichText::new(v)
@@ -1545,6 +1554,7 @@ impl App {
 
         match action {
             Some(AboutAction::Download) => self.updater.start_download(),
+            Some(AboutAction::CheckUpdate) => self.updater.spawn_check(),
             Some(AboutAction::Apply(file)) => match update::apply_and_restart(&file) {
                 Ok(()) => std::process::exit(0),
                 Err(e) => self.set_notice(format!("替换失败：{e}")),
@@ -1806,6 +1816,7 @@ enum AboutAction {
     Download,
     Apply(PathBuf),
     CloseAbout,
+    CheckUpdate,
 }
 
 /// 关于页按钮：主按钮用品牌绿底，次按钮用输入框底色。

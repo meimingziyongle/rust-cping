@@ -95,8 +95,16 @@ impl Updater {
             .unwrap_or(UpdateStatus::Unavailable)
     }
 
-    /// 启动时调用一次：在后台线程检查是否有新版本，不阻塞界面、不重试。
+    /// 启动时自动调用一次，也可由用户在关于页点击版本号手动触发：
+    /// 在后台线程检查是否有新版本，不阻塞界面、不重试。
+    /// 已有检查/下载在途时不重复发起，避免打断进行中的流程。
     pub(crate) fn spawn_check(self: &Arc<Self>) {
+        if matches!(
+            self.status(),
+            UpdateStatus::Checking | UpdateStatus::Downloading { .. } | UpdateStatus::Ready { .. }
+        ) {
+            return;
+        }
         self.set(UpdateStatus::Checking);
         let this = Arc::clone(self);
         std::thread::spawn(move || {
