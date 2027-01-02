@@ -1777,7 +1777,7 @@ dependencies = [
 
 [[package]]
 name = "rscping-cli"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -1789,14 +1789,14 @@ dependencies = [
 
 [[package]]
 name = "rscping-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "thiserror 2.0.27",
 ]
 
 [[package]]
 name = "rscping-gui"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "eframe",
  "egui",
@@ -1812,7 +1812,7 @@ dependencies = [
 
 [[package]]
 name = "rscping-probe-win"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "rscping-core",
  "thiserror 2.0.27",
