@@ -98,7 +98,8 @@ impl PingWindowManager {
                 egui::ViewportBuilder::default()
                     .with_title(title)
                     .with_inner_size([PING_WIN_W, PING_WIN_H])
-                    .with_min_inner_size([PING_WIN_W, PING_WIN_H]),
+                    .with_min_inner_size([PING_WIN_W, PING_WIN_H])
+                    .with_icon(crate::brand::icon()),
                 move |ui, _class| {
                     let mut p = state.lock().unwrap_or_else(|e| e.into_inner());
                     if ui.input(|i| i.viewport().close_requested()) {

@@ -1,0 +1,24 @@
+{
+  "brand": {
+    "name_zh": "网段群 Ping 工具",
+    "name_en": "rscping",
+    "tagline": "一屏看清整段局域网"
+  },
+  "palette": {
+    "primary": "#16A34A",
+    "structural": "#1B2531",
+    "accent": "#F59E0B",
+    "panel": "#F3F0E8"
+  },
+  "canvas": 100,
+  "min_size_px": 16,
+  "motif": [
+    { "type": "rect", "x": 9.95, "y": 25.55, "w": 22, "h": 22, "r": 5.72, "fill": "primary" },
+    { "type": "rect", "x": 41.15, "y": 25.55, "w": 22, "h": 22, "r": 5.72, "fill": "primary" },
+    { "type": "circle", "cx": 58.64, "cy": 43.04, "r": 3.41, "fill": "accent" },
+    { "type": "rect", "x": 14.24, "y": 61.04, "w": 13.42, "h": 13.42, "r": 4.03, "fill": "structural" },
+    { "type": "rect", "x": 45.44, "y": 61.04, "w": 13.42, "h": 13.42, "r": 4.03, "fill": "structural" },
+    { "type": "rect", "x": 76.64, "y": 61.04, "w": 13.42, "h": 13.42, "r": 4.03, "fill": "structural" }
+  ],
+  "notes": "Derived from the live subnet grid (ref-app-home.png): a 3x2 compression of the 22x12 cell lattice (cell 22, gap 9.2, pitch 31.2). Top-left two adjacent cells are lit (primary green, full size 22, r 5.72); the second carries the service-probe corner dot (accent amber, r 3.41 at its lower-right, fully inside the cell, matching the product's corner-dot position). The next row holds three quiet cells (structural ink, scaled to 61% = 13.42, r 4.03) so hierarchy survives in single colour by area (2.7x). The top-right lattice slot is deliberately left empty as breathing space (whitespace ~66%). 6 primitives total (5 rect + 1 circle); the amber dot is a removable supporting family (S3), and merges into the lit cell silhouette in mono/reverse."
+}

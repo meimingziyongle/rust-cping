@@ -19,6 +19,9 @@ anyhow = "1"
 futures = "0.3"
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "clipboard"] }
 egui = { version = "0.37", features = ["default_fonts"] }
+# 应用图标：PNG 解码（窗口图标）与 Windows 资源嵌入（EXE 图标）
+image = { version = "0.25", default-features = false, features = ["png"] }
+winresource = "0.1"
 
 # 本地 crate
 rscping-core = { path = "crates/rscping-core" }

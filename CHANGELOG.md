@@ -1,5 +1,13 @@
 # 更新日志
 
+## 未发布
+
+### 新增
+- 品牌标志「两格点亮」全量接入：新增 `docs/brand/`（标志三版 SVG、安全区、色值规范页 `spec.html`、编辑作品、字标组合、多尺寸应用图标与 `rscping.ico`）。
+- `rscping-gui.exe` 与 `rscping-cli.exe` 通过 `winresource` 写入程序图标与 `ProductName` / `FileDescription` / `LegalCopyright` 版本资源。
+- 主窗口与连续 Ping 子窗口统一使用新应用图标（`ViewportBuilder::with_icon`，解码自 `docs/brand/app-icon/rscping-256.png`）。
+- README 顶部改为深浅色自适应的横式字标横幅，并新增「品牌 / Brand」章节。
+
 ## v0.3.1
 
 ### 修复

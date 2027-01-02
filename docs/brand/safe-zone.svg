@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-6.82 -6.82 113.64 113.64" width="114" height="114" role="img">
+<rect x="-6.82" y="-6.82" width="113.64" height="113.64" fill="#F3F0E8"/>
+<rect x="-6.82" y="-6.82" width="113.64" height="113.64" fill="none" stroke="#1B2531" stroke-width="0.6" stroke-dasharray="3 2.5"/>
+<rect x="9.950" y="25.550" width="22.000" height="22.000" rx="5.72" fill="#16A34A" stroke="none" stroke-width="2"/>
+<rect x="41.150" y="25.550" width="22.000" height="22.000" rx="5.72" fill="#16A34A" stroke="none" stroke-width="2"/>
+<circle cx="58.640" cy="43.040" r="3.410" fill="#F59E0B" stroke="none" stroke-width="2"/>
+<rect x="14.240" y="61.040" width="13.420" height="13.420" rx="4.03" fill="#1B2531" stroke="none" stroke-width="2"/>
+<rect x="45.440" y="61.040" width="13.420" height="13.420" rx="4.03" fill="#1B2531" stroke="none" stroke-width="2"/>
+<rect x="76.640" y="61.040" width="13.420" height="13.420" rx="4.03" fill="#1B2531" stroke="none" stroke-width="2"/>
+<text x="50.00" y="-2.39" font-family="Helvetica,Arial,sans-serif" font-size="4" fill="#1B2531" text-anchor="middle">clear space = X</text>
+</svg>

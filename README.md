@@ -1,7 +1,17 @@
-# rscping
+<a id="rscping"></a>
 
-[![CI](https://github.com/meimingziyongle/rust-cping/actions/workflows/ci.yml/badge.svg)](https://github.com/meimingziyongle/rust-cping/actions/workflows/ci.yml)
-[![Release](https://github.com/meimingziyongle/rust-cping/actions/workflows/release.yml/badge.svg)](https://github.com/meimingziyongle/rust-cping/actions/workflows/release.yml)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/lockup-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/brand/lockup-light.png">
+    <img src="docs/brand/lockup-light.png" alt="rscping" width="460">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="https://github.com/meimingziyongle/rust-cping/actions/workflows/ci.yml"><img src="https://github.com/meimingziyongle/rust-cping/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/meimingziyongle/rust-cping/actions/workflows/release.yml"><img src="https://github.com/meimingziyongle/rust-cping/actions/workflows/release.yml/badge.svg" alt="Release"></a>
+</p>
 
 **简体中文** | [English](#english)
 
@@ -57,6 +67,10 @@ wifi.medium = 60
 ```bash
 cargo build --release --workspace
 ```
+
+## 品牌
+
+标志、应用图标与使用规范见 [`docs/brand`](docs/brand/README.md) · [编辑作品](docs/brand/rscping-editorial.png) · [品牌规范页](docs/brand/spec.html) · [`rscping.ico`](docs/brand/app-icon/rscping.ico)。
 
 ## 许可
 
@@ -120,6 +134,10 @@ Requires Windows and Rust 1.95 or newer:
 ```bash
 cargo build --release --workspace
 ```
+
+## Brand
+
+Logo, app icon and usage guidelines live in [`docs/brand`](docs/brand/README.md) · [editorial artwork](docs/brand/rscping-editorial.png) · [brand spec sheet](docs/brand/spec.html) · [`rscping.ico`](docs/brand/app-icon/rscping.ico).
 
 ## License
 

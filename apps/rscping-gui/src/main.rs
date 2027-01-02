@@ -3,6 +3,7 @@
 //! GUI 入口。窗口固定为 v4 主页设计尺寸，网格 22×12，无滚动区域。
 
 pub(crate) mod app;
+mod brand;
 mod config;
 mod nic;
 mod ops;
@@ -42,7 +43,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([WIN_W, WIN_H])
-            .with_min_inner_size([WIN_W, WIN_H]),
+            .with_min_inner_size([WIN_W, WIN_H])
+            .with_icon(brand::icon()),
         renderer: eframe::Renderer::Glow,
         centered: true,
         // 关闭 swap 时的 vsync 等待：多开连续 Ping 窗口时每个窗口的交换都会各占一个刷新周期，

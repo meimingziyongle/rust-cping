@@ -11,6 +11,10 @@ rscping-probe-win.workspace = true
 tokio.workspace = true
 eframe.workspace = true
 egui.workspace = true
+image.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

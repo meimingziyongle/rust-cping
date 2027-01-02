@@ -11,3 +11,6 @@ rscping-probe-win.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
 futures.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
